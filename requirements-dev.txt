@@ -1,10 +1,11 @@
+build
 mypy==2.3
 ruff==0.16.0
 invoke>=2,<3
 pytest==9.1
 sphinx
 sphinx-rtd-theme
-twine>=4,<5
+twine>=6,<7
 sphinx-autodoc-typehints
 pytest-cov
 faker

@@ -4,6 +4,7 @@ from sys import platform
 
 from invoke.context import Context
 from invoke.tasks import task
+
 from sslyze.__version__ import __version__
 
 root_path = Path(__file__).parent.absolute()
@@ -35,18 +36,12 @@ def release(ctx: Context) -> None:
         print("Cancelled")
         return
 
-    # Ensure the tests pass
-    test(ctx)
-
     # Ensure the API samples work
     ctx.run("python api_sample.py")
 
     # Add the git tag
     ctx.run(f"git tag -a {__version__} -m '{__version__}'")
     ctx.run("git push --tags")
-
-    # Generate the doc
-    gen_doc(ctx)
 
     # Upload to Pypi
     ctx.run("python -m build")

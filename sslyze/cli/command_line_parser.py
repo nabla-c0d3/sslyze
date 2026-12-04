@@ -140,7 +140,7 @@ class CommandLineParser:
             except OSError:
                 raise CommandLineParsingError(f"Can't read targets from input file '{args_command_list.targets_in}'")
 
-        args_target_list = list(args_command_list.target)
+        args_target_list.extend(args_command_list.target)
         if not args_target_list:
             raise CommandLineParsingError("No targets to scan.")
 

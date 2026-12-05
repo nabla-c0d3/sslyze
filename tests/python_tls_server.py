@@ -40,6 +40,12 @@ class PythonTlsServer:
 
     def __exit__(self, *args: object) -> None:
         if self._listening_socket:
+            try:
+                # On Linux, close() alone does not wake up the thread blocked in accept()
+                self._listening_socket.shutdown(socket.SHUT_RDWR)
+            except OSError:
+                # macOS and Windows raise ENOTCONN for a listening socket
+                pass
             self._listening_socket.close()
         if self._accept_thread:
             self._accept_thread.join(timeout=5)

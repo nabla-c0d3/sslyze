@@ -86,9 +86,9 @@ class TestServerConnectivityTester:
             check_connectivity_to_server(
                 server_location=server_location,
                 network_configuration=ServerNetworkConfiguration(
-                    # The baddsl.com servers are flaky, so we need to set a longer timeout
+                    # The baddsl.com servers are flaky, so we need more retries
                     tls_server_name_indication=server_location.hostname,
-                    network_timeout=10,
+                    network_max_retries=10
                 ),
             )
 
@@ -100,9 +100,9 @@ class TestServerConnectivityTester:
         tls_probing_result = check_connectivity_to_server(
             server_location=server_location,
             network_configuration=ServerNetworkConfiguration(
-                # The baddsl.com servers are flaky, so we need to set a longer timeout
+                # The baddsl.com servers are flaky, so we need more retries
                 tls_server_name_indication=server_location.hostname,
-                network_timeout=10,
+                network_max_retries=10
             ),
         )
 

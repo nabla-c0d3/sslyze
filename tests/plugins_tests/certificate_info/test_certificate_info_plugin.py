@@ -110,6 +110,7 @@ class TestCertificateInfoPlugin:
         assert plugin_result.certificate_deployments[0].received_chain_has_valid_order
         assert plugin_result.certificate_deployments[0].received_chain_contains_anchor_certificate is None
 
+    @pytest.mark.skip("badssl.com has become too flaky; TODO(AD): Replace with an offline test")
     def test_1000_sans_chain(self):
         # Given a server to scan that has a leaf cert with 1000 SANs
         server_location = ServerNetworkLocation("1000-sans.badssl.com", 443)
@@ -118,8 +119,8 @@ class TestCertificateInfoPlugin:
             network_configuration=ServerNetworkConfiguration(
                 # The baddsl.com servers are flaky, so we need more retries
                 tls_server_name_indication=server_location.hostname,
-                network_max_retries=10
-            )   
+                network_max_retries=10,
+            ),
         )
 
         # When running the scan, it succeeds
@@ -137,6 +138,7 @@ class TestCertificateInfoPlugin:
         # The SHA1 signature is detected
         assert plugin_result.certificate_deployments[0].verified_chain_has_sha1_signature
 
+    @pytest.mark.skip("badssl.com has become too flaky; TODO(AD): Replace with an offline test")
     def test_certificate_with_no_cn(self):
         # Given a server to scan that has a certificate with no CN
         server_location = ServerNetworkLocation("no-common-name.badssl.com", 443)
@@ -145,14 +147,15 @@ class TestCertificateInfoPlugin:
             network_configuration=ServerNetworkConfiguration(
                 # The baddsl.com servers are flaky, so we need more retries
                 tls_server_name_indication=server_location.hostname,
-                network_max_retries=10
-            )   
+                network_max_retries=10,
+            ),
         )
 
         # When running the scan, it succeeds
         plugin_result = CertificateInfoImplementation.scan_server(server_info)
         assert plugin_result.certificate_deployments[0].received_certificate_chain
 
+    @pytest.mark.skip("badssl.com has become too flaky; TODO(AD): Replace with an offline test")
     def test_certificate_with_no_subject(self):
         # Given a server to scan that has a certificate with no Subject
         server_location = ServerNetworkLocation("no-subject.badssl.com", 443)
@@ -161,8 +164,8 @@ class TestCertificateInfoPlugin:
             network_configuration=ServerNetworkConfiguration(
                 # The baddsl.com servers are flaky, so we need more retries
                 tls_server_name_indication=server_location.hostname,
-                network_max_retries=10
-            )   
+                network_max_retries=10,
+            ),
         )
 
         # When running the scan, it succeeds

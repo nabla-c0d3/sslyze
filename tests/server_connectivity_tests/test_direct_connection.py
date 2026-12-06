@@ -79,6 +79,7 @@ class TestServerConnectivityTester:
                 network_configuration=ServerNetworkConfiguration.default_for_server_location(server_location),
             )
 
+    @pytest.mark.skip("badssl.com has become too flaky; TODO(AD): Replace with an offline test")
     def test_via_direct_connection_but_server_tls_config_not_supported(self):
         # Given a server location for a server that only supports DH settings that SSLyze can't use
         server_location = ServerNetworkLocation(hostname="dh480.badssl.com", port=443)

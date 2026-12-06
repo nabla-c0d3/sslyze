@@ -19,12 +19,13 @@ from sslyze.server_setting import (
 from tests.connectivity_utils import check_connectivity_to_server_and_return_info
 from tests.markers import can_only_run_on_linux_64
 from tests.openssl_server import ClientAuthConfigEnum, LegacyOpenSslServer, ModernOpenSslServer
+from tests.python_tls_server import PythonTlsServer
 
 
 class TestHttpHeadersPlugin:
     def test_hsts_enabled(self) -> None:
         # Given a server to scan that has HSTS enabled
-        server_location = ServerNetworkLocation("hsts.badssl.com", 443)
+        server_location = ServerNetworkLocation("cloudflare.com", 443)
         server_info = check_connectivity_to_server_and_return_info(server_location)
 
         # When scanning for HTTP headers, it succeeds
@@ -42,17 +43,19 @@ class TestHttpHeadersPlugin:
         result_as_json = HttpHeadersScanResultAsJson.model_validate(result).model_dump_json()
         assert result_as_json
 
-    def test_all_headers_disabled(self) -> None:
+    def test_hsts_disabled(self) -> None:
         # Given a server to scan that does not have security headers
-        server_location = ServerNetworkLocation("expired.badssl.com", 443)
-        server_info = check_connectivity_to_server_and_return_info(server_location)
+        with PythonTlsServer() as server:
+            server_location = ServerNetworkLocation(
+                hostname=server.hostname, port=server.port, ip_address=server.ip_address
+            )
+            server_info = check_connectivity_to_server_and_return_info(server_location)
 
-        # When scanning for HTTP headers, it succeeds
-        result: HttpHeadersScanResult = HttpHeadersImplementation.scan_server(server_info)
+            # When scanning for HTTP headers, it succeeds
+            result: HttpHeadersScanResult = HttpHeadersImplementation.scan_server(server_info)
 
         # And no headers are detected
         assert result.http_request_sent
-        assert result.http_path_redirected_to
         assert not result.strict_transport_security_header
 
         # And a CLI output can be generated

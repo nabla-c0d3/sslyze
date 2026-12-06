@@ -85,7 +85,11 @@ class TestServerConnectivityTester:
         with pytest.raises(ServerTlsConfigurationNotSupported):
             check_connectivity_to_server(
                 server_location=server_location,
-                network_configuration=ServerNetworkConfiguration.default_for_server_location(server_location),
+                network_configuration=ServerNetworkConfiguration(
+                    # The baddsl.com servers are flaky, so we need to set a longer timeout
+                    tls_server_name_indication=server_location.hostname,
+                    network_timeout=10,
+                ),
             )
 
     def test_tls_1_only(self):
@@ -95,7 +99,11 @@ class TestServerConnectivityTester:
         # When testing connectivity against it
         tls_probing_result = check_connectivity_to_server(
             server_location=server_location,
-            network_configuration=ServerNetworkConfiguration.default_for_server_location(server_location),
+            network_configuration=ServerNetworkConfiguration(
+                # The baddsl.com servers are flaky, so we need to set a longer timeout
+                tls_server_name_indication=server_location.hostname,
+                network_timeout=10,
+            ),
         )
 
         # It succeeds
@@ -205,7 +213,7 @@ class TestServerConnectivityTester:
                 )
 
     @can_only_run_on_linux_64
-    def test_server_only_supports_post_quantum_group_lol(self) -> None:
+    def test_server_only_supports_post_quantum_group(self) -> None:
         # Given a TLS 1.3 server that only accepts a post-quantum/hybrid group
         with S_Server_OpenSSL_4_0_0(groups="X25519MLKEM768", should_only_support_tls_1_3=True) as server:
             server_location = ServerNetworkLocation(

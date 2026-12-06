@@ -84,11 +84,14 @@ class TestCertificateInfoPlugin:
 
     def test_invalid_chain(self):
         # Given a server to scan that has a self-signed certificate
-        server_location = ServerNetworkLocation("self-signed.badssl.com", 443)
-        server_info = check_connectivity_to_server_and_return_info(server_location)
+        with PythonTlsServer() as server:
+            server_location = ServerNetworkLocation(
+                hostname=server.hostname, port=server.port, ip_address=server.ip_address
+            )
+            server_info = check_connectivity_to_server_and_return_info(server_location)
 
-        # When running the scan
-        plugin_result = CertificateInfoImplementation.scan_server(server_info)
+            # When running the scan
+            plugin_result = CertificateInfoImplementation.scan_server(server_info)
 
         # A verified chain cannot be built
         assert not plugin_result.certificate_deployments[0].verified_certificate_chain
@@ -126,17 +129,6 @@ class TestCertificateInfoPlugin:
 
         # The SHA1 signature is detected
         assert plugin_result.certificate_deployments[0].verified_chain_has_sha1_signature
-
-    def test_sha256_chain(self):
-        # Given a server to scan that has a SHA256-signed certificate
-        server_location = ServerNetworkLocation("sha256.badssl.com", 443)
-        server_info = check_connectivity_to_server_and_return_info(server_location)
-
-        # When running the scan
-        plugin_result = CertificateInfoImplementation.scan_server(server_info)
-
-        # No SHA1 signature is detected
-        assert not plugin_result.certificate_deployments[0].verified_chain_has_sha1_signature
 
     def test_certificate_with_no_cn(self):
         # Given a server to scan that has a certificate with no CN

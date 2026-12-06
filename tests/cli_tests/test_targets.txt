@@ -1,0 +1,3 @@
+# Used by the test suite
+www.google.com
+www.facebook.com

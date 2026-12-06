@@ -1,0 +1,46 @@
+import sys
+from pathlib import Path
+from unittest import mock
+
+import pytest
+
+from sslyze.cli.command_line_parser import CommandLineParser, CommandLineParsingError
+
+_TEST_TARGETS_FILE = Path(__file__).parent / "test_targets.txt"
+
+
+class TestCommandLineParser:
+    def test_targets_in_valid_file(self):
+        # Given a command line that reads the targets from a file
+        assert _TEST_TARGETS_FILE.exists()
+        command_line = ["sslyze", "--targets_in", str(_TEST_TARGETS_FILE)]
+
+        # When parsing it
+        with mock.patch.object(sys, "argv", command_line):
+            parsed_command_line = CommandLineParser(sslyze_version="test").parse_command_line()
+
+        # Then the targets from the file are returned, and the comment line is ignored
+        parsed_hostnames = {server_location.hostname for server_location, _ in parsed_command_line.servers_to_scans}
+        assert parsed_hostnames == {"www.google.com", "www.facebook.com"}
+
+    def test_targets_in_file_not_found(self):
+        # Given a command line that reads the targets from a file that does not exist
+        missing_file = _TEST_TARGETS_FILE.parent / "does_not_exist.txt"
+        assert not missing_file.exists()
+        command_line = ["sslyze", "--targets_in", str(missing_file)]
+
+        # When parsing it, it fails
+        with mock.patch.object(sys, "argv", command_line):
+            parser = CommandLineParser(sslyze_version="test")
+            with pytest.raises(CommandLineParsingError, match="Can't read targets from input file"):
+                parser.parse_command_line()
+
+    def test_targets_in_file_and_in_commad_line(self):
+        # Given a command line that reads targets from a file and also has a target on the command line
+        command_line = ["sslyze", "--targets_in", str(_TEST_TARGETS_FILE), "www.example.com"]
+
+        # When parsing it, it fails because targets can't be specified in both places
+        with mock.patch.object(sys, "argv", command_line):
+            parser = CommandLineParser(sslyze_version="test")
+            with pytest.raises(CommandLineParsingError, match="please use one or the other"):
+                parser.parse_command_line()

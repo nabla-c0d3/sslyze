@@ -341,11 +341,24 @@ def _detect_client_auth_requirement_with_tls_1_3(
     try:
         ssl_connection_auth.connect(should_retry_connection=False)
 
-        # With TLS 1.3 we need to send some data and then read the response
-        # to force a ClientCertificateRequested exception; not sure why
+        # In TLS 1.3 the server only validates the client's (empty) Certificate message after the client considers the
+        # handshake completed, so a rejection is only sent afterwards. However nassl's do_handshake() returns without
+        # sending the client's final flight (Certificate and Finished) to the server: it stays in the SSL engine until
+        # the next write, and the server cannot reject the missing client certificate before receiving it. Hence we
+        # flush that flight, then read the server's response; sending application data instead would make servers
+        # that close the connection while it is unread send a TCP reset, which can discard a rejection alert
         # https://github.com/nabla-c0d3/sslyze/issues/472
-        ssl_connection_auth.ssl_client.write(b"A")
-        ssl_connection_auth.ssl_client.read(1)
+        # TODO(AD): Make nassl's do_handshake() send the client's final flight
+        ssl_connection_auth.ssl_client._flush_ssl_engine()
+        try:
+            ssl_connection_auth.ssl_client.read(1)
+        except OSError as e:
+            # Raised by nassl's read() when the server closed the connection cleanly (TCP FIN)
+            if "peer closed the connection" not in str(e.args):
+                raise
+            # The server received the whole handshake without a client certificate then closed the connection without
+            # sending an alert (idle timeout, etc.): it did not reject the missing client certificate, which a server
+            # requiring one does with an alert that would have been received before the end of the connection
 
         client_auth_requirement = ClientAuthRequirementEnum.OPTIONAL
 

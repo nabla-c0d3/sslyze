@@ -123,15 +123,23 @@ class CommandLineParser:
     def parse_command_line(self) -> ParsedCommandLine:
         """Parses the command line used to launch SSLyze."""
         args_command_list = self._parser.parse_args()
-        args_target_list = []
 
         if args_command_list.update_trust_stores:
             # Just update the trust stores and do nothing
             TrustStoresRepository.update_default()
             raise TrustStoresUpdateCompleted()
 
+        # Don't allow both --targets_in and targets on the command line to avoid any confusion
+        if args_command_list.target and args_command_list.targets_in:
+            raise CommandLineParsingError(
+                "Targets to scan were specified both with --targets_in and on the command line; please use one or the other."
+            )
+
         # Handle the --targets_in command line and fill args_target_list
+        args_target_list: list[str]
         if args_command_list.targets_in:
+            # Targets supplied via --targets_in
+            args_target_list = []
             try:  # Read targets from a file
                 with open(args_command_list.targets_in) as f:
                     for target in f:
@@ -140,7 +148,10 @@ class CommandLineParser:
             except OSError:
                 raise CommandLineParsingError(f"Can't read targets from input file '{args_command_list.targets_in}'")
 
-        args_target_list = list(args_command_list.target)
+        else:
+            # Targets supplied on the command line
+            args_target_list = args_command_list.target
+
         if not args_target_list:
             raise CommandLineParsingError("No targets to scan.")
 

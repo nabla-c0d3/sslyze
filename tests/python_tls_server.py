@@ -36,6 +36,9 @@ class PythonTlsServer:
         self._ssl_context.load_cert_chain(server_certificate_path, server_key_path)
         if maximum_tls_version:
             self._ssl_context.maximum_version = maximum_tls_version
+            if maximum_tls_version < ssl.TLSVersion.TLSv1_2:
+                # OpenSSL 3's default security level rejects TLS 1.0 and 1.1; lower it so these versions can be used
+                self._ssl_context.set_ciphers("DEFAULT:@SECLEVEL=0")
         if minimum_tls_version:
             self._ssl_context.minimum_version = minimum_tls_version
 

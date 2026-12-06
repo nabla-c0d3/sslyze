@@ -10,6 +10,8 @@ from tests.openssl_server import (
     ClientAuthConfigEnum,
 )
 
+_IDLE_TIMEOUT_AFTER_HANDSHAKE = 30
+
 
 class PythonTlsServer:
     """A basic TLS server built on Python's ssl module.
@@ -26,12 +28,14 @@ class PythonTlsServer:
         client_auth_config: ClientAuthConfigEnum = ClientAuthConfigEnum.DISABLED,
         maximum_tls_version: ssl.TLSVersion | None = None,
         minimum_tls_version: ssl.TLSVersion | None = None,
+        should_close_after_handshake: bool = False,
     ) -> None:
         self.hostname = "localhost"
         self.ip_address = "127.0.0.1"
         self.port = 0  # Set when the server starts
 
         self._should_do_smtp_starttls = should_do_smtp_starttls
+        self._should_close_after_handshake = should_close_after_handshake
         self._ssl_context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
         self._ssl_context.load_cert_chain(server_certificate_path, server_key_path)
         if maximum_tls_version:
@@ -88,7 +92,12 @@ class PythonTlsServer:
             if self._should_do_smtp_starttls:
                 self._do_smtp_starttls(client_socket)
             with self._ssl_context.wrap_socket(client_socket, server_side=True) as tls_socket:
-                # Keep the connection open until the client closes it
+                if self._should_close_after_handshake:
+                    return
+
+                # Keep the connection open until the client closes it; the timeout must be longer than SSLyze's default
+                # network timeout so that SSLyze, which can rely on its own reads timing out, always times out first
+                tls_socket.settimeout(_IDLE_TIMEOUT_AFTER_HANDSHAKE)
                 while tls_socket.recv(1024):
                     pass
         except (OSError, ssl.SSLError, _SmtpCommandRejectedError):

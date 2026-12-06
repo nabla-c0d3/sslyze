@@ -38,6 +38,20 @@ class TestClientAuthentication:
         server_info_as_json = _ServerTlsProbingResultAsJson.model_validate(tls_probing_result)
         assert server_info_as_json.model_dump_json()
 
+    def test_optional_client_authentication_server_closes_after_handshake(self):
+        # Given a TLS 1.3 server that supports optional client authentication and closes connections right after the
+        # handshake, without sending a TLS alert
+        with PythonTlsServer(
+            client_auth_config=ClientAuthConfigEnum.OPTIONAL,
+            minimum_tls_version=ssl.TLSVersion.TLSv1_3,
+            should_close_after_handshake=True,
+        ) as server:
+            # When testing connectivity against it
+            tls_probing_result = _check_connectivity(server)
+
+        # It succeeds and detected that client authentication is optional
+        assert tls_probing_result.client_auth_requirement == ClientAuthRequirementEnum.OPTIONAL
+
     def test_required_client_authentication_tls_1_2(self):
         # Given a TLS 1.2 server that requires client authentication
         with PythonTlsServer(

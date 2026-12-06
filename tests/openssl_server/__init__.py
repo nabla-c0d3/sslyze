@@ -76,6 +76,9 @@ DEFAULT_SERVER_KEY_PATH = _CERTS_FOLDER / "rsa" / "server-rsa-key.pem"
 
 _CLIENT_PEM_FOLDER = _CERTS_FOLDER / "client"
 
+# Client authentication - files generated using https://gist.github.com/nabla-c0d3/c2c5799a84a4867e5cbae42a5c43f89a
+CLIENT_CA_PATH = _CLIENT_PEM_FOLDER / "client-ca.pem"
+
 
 class _OpenSslServer(ABC):
     """A wrapper around OpenSSL's s_server CLI."""
@@ -86,9 +89,6 @@ class _OpenSslServer(ABC):
         "{openssl} s_server -cert {server_cert} -key {server_key} -accept {port}"
         ' -cipher "{cipher}" {verify_arg} {extra_args}'
     )
-
-    # Client authentication - files generated using https://gist.github.com/nabla-c0d3/c2c5799a84a4867e5cbae42a5c43f89a
-    _CLIENT_CA_PATH = _CLIENT_PEM_FOLDER / "client-ca.pem"
 
     # A special message clients can send to get a reply from s_server
     HELLO_MSG = b"Hello\r\n"
@@ -242,8 +242,8 @@ class LegacyOpenSslServer(_OpenSslServer):
     def get_verify_argument(cls, client_auth_config: ClientAuthConfigEnum) -> str:
         options = {
             ClientAuthConfigEnum.DISABLED: "",
-            ClientAuthConfigEnum.OPTIONAL: f"-verify {cls._CLIENT_CA_PATH}",
-            ClientAuthConfigEnum.REQUIRED: f"-Verify {cls._CLIENT_CA_PATH}",
+            ClientAuthConfigEnum.OPTIONAL: f"-verify {CLIENT_CA_PATH}",
+            ClientAuthConfigEnum.REQUIRED: f"-Verify {CLIENT_CA_PATH}",
         }
         return options[client_auth_config]
 
@@ -261,8 +261,8 @@ class ModernOpenSslServer(_OpenSslServer):
         # separately via -CAfile
         options = {
             ClientAuthConfigEnum.DISABLED: "",
-            ClientAuthConfigEnum.OPTIONAL: f"-verify 1 -CAfile {cls._CLIENT_CA_PATH}",
-            ClientAuthConfigEnum.REQUIRED: f"-Verify 1 -CAfile {cls._CLIENT_CA_PATH}",
+            ClientAuthConfigEnum.OPTIONAL: f"-verify 1 -CAfile {CLIENT_CA_PATH}",
+            ClientAuthConfigEnum.REQUIRED: f"-Verify 1 -CAfile {CLIENT_CA_PATH}",
         }
         return options[client_auth_config]
 

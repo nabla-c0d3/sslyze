@@ -3,7 +3,12 @@ import ssl
 from pathlib import Path
 from threading import Thread
 
-from tests.openssl_server import DEFAULT_SERVER_CERTIFICATE_PATH, DEFAULT_SERVER_KEY_PATH
+from tests.openssl_server import (
+    CLIENT_CA_PATH,
+    DEFAULT_SERVER_CERTIFICATE_PATH,
+    DEFAULT_SERVER_KEY_PATH,
+    ClientAuthConfigEnum,
+)
 
 
 class PythonTlsServer:
@@ -18,6 +23,9 @@ class PythonTlsServer:
         server_certificate_path: Path = DEFAULT_SERVER_CERTIFICATE_PATH,
         server_key_path: Path = DEFAULT_SERVER_KEY_PATH,
         should_do_smtp_starttls: bool = False,
+        client_auth_config: ClientAuthConfigEnum = ClientAuthConfigEnum.DISABLED,
+        maximum_tls_version: ssl.TLSVersion | None = None,
+        minimum_tls_version: ssl.TLSVersion | None = None,
     ) -> None:
         self.hostname = "localhost"
         self.ip_address = "127.0.0.1"
@@ -26,6 +34,17 @@ class PythonTlsServer:
         self._should_do_smtp_starttls = should_do_smtp_starttls
         self._ssl_context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
         self._ssl_context.load_cert_chain(server_certificate_path, server_key_path)
+        if maximum_tls_version:
+            self._ssl_context.maximum_version = maximum_tls_version
+        if minimum_tls_version:
+            self._ssl_context.minimum_version = minimum_tls_version
+
+        # Client certificates are validated against the client CA used by the s_server wrappers in tests.openssl_server
+        if client_auth_config != ClientAuthConfigEnum.DISABLED:
+            self._ssl_context.load_verify_locations(CLIENT_CA_PATH)
+            self._ssl_context.verify_mode = (
+                ssl.CERT_REQUIRED if client_auth_config == ClientAuthConfigEnum.REQUIRED else ssl.CERT_OPTIONAL
+            )
         self._listening_socket: socket.socket | None = None
         self._accept_thread: Thread | None = None
 

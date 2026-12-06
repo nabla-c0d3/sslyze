@@ -35,7 +35,10 @@ jobs:
     - name: Run linters
       # Only do linting once
       if: matrix.python-version == 3.11
-      run: python -m invoke lint
+      run: |
+        ruff format --check
+        ruff check
+        mypy .
 
     - name: Run tests
       run: python -m invoke test

@@ -1,9 +1,14 @@
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 import pytest
+from cryptography import x509
+from cryptography.hazmat.primitives import hashes, serialization
+from cryptography.hazmat.primitives.asymmetric import rsa
 from cryptography.x509.ocsp import OCSPResponseStatus
 
 from sslyze.plugins.certificate_info.implementation import CertificateInfoExtraArgument, CertificateInfoImplementation
+from sslyze.plugins.certificate_info.json_output import CertificateInfoScanResultAsJson
 from sslyze.server_setting import ServerNetworkConfiguration, ServerNetworkLocation
 from tests.connectivity_utils import check_connectivity_to_server_and_return_info
 from tests.markers import can_only_run_on_linux_64
@@ -110,21 +115,56 @@ class TestCertificateInfoPlugin:
         assert plugin_result.certificate_deployments[0].received_chain_has_valid_order
         assert plugin_result.certificate_deployments[0].received_chain_contains_anchor_certificate is None
 
-    @pytest.mark.skip("badssl.com has become too flaky; TODO(AD): Replace with an offline test")
-    def test_1000_sans_chain(self):
-        # Given a server to scan that has a leaf cert with 1000 SANs
-        server_location = ServerNetworkLocation("1000-sans.badssl.com", 443)
-        server_info = check_connectivity_to_server_and_return_info(
-            server_location,
-            network_configuration=ServerNetworkConfiguration(
-                # The baddsl.com servers are flaky, so we need more retries
-                tls_server_name_indication=server_location.hostname,
-                network_max_retries=10,
-            ),
+    @pytest.mark.parametrize(
+        "subject,san_count",
+        [
+            (x509.Name([x509.NameAttribute(x509.NameOID.COMMON_NAME, "localhost")]), 1000),
+            (x509.Name([x509.NameAttribute(x509.NameOID.ORGANIZATION_NAME, "SSLyze test")]), 1),
+            (x509.Name([]), 1),
+        ],
+        ids=["1000-sans", "no-common-name", "no-subject"],
+    )
+    def test_certificate_edge_cases(self, tmp_path, subject, san_count):
+        key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+        now = datetime.now(timezone.utc)
+        certificate = (
+            x509.CertificateBuilder()
+            .subject_name(subject)
+            .issuer_name(x509.Name([x509.NameAttribute(x509.NameOID.COMMON_NAME, "SSLyze test issuer")]))
+            .public_key(key.public_key())
+            .serial_number(x509.random_serial_number())
+            .not_valid_before(now - timedelta(days=1))
+            .not_valid_after(now + timedelta(days=1))
+            .add_extension(
+                x509.SubjectAlternativeName(
+                    [x509.DNSName("localhost")] + [x509.DNSName(f"host{i}.example") for i in range(1, san_count)]
+                ),
+                critical=len(subject) == 0,
+            )
+            .sign(key, hashes.SHA256())
+        )
+        cert_path = tmp_path / "server.pem"
+        key_path = tmp_path / "server-key.pem"
+        cert_path.write_bytes(certificate.public_bytes(serialization.Encoding.PEM))
+        key_path.write_bytes(
+            key.private_bytes(
+                serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8, serialization.NoEncryption()
+            )
         )
 
-        # When running the scan, it succeeds
-        CertificateInfoImplementation.scan_server(server_info)
+        with PythonTlsServer(server_certificate_path=cert_path, server_key_path=key_path) as server:
+            server_location = ServerNetworkLocation(
+                hostname=server.hostname, port=server.port, ip_address=server.ip_address
+            )
+            server_info = check_connectivity_to_server_and_return_info(server_location)
+            plugin_result = CertificateInfoImplementation.scan_server(server_info)
+
+        assert len(plugin_result.certificate_deployments) == 1
+        received_chain = plugin_result.certificate_deployments[0].received_certificate_chain
+        assert received_chain == [certificate]
+        assert len(received_chain[0].extensions.get_extension_for_class(x509.SubjectAlternativeName).value) == san_count
+        assert CertificateInfoScanResultAsJson.model_validate(plugin_result).model_dump_json()
+        assert CertificateInfoImplementation.cli_connector_cls.result_to_console_output(plugin_result)
 
     @pytest.mark.skip("Can no longer build a verified because CA cert expired")
     def test_sha1_chain(self):
@@ -137,41 +177,6 @@ class TestCertificateInfoPlugin:
 
         # The SHA1 signature is detected
         assert plugin_result.certificate_deployments[0].verified_chain_has_sha1_signature
-
-    @pytest.mark.skip("badssl.com has become too flaky; TODO(AD): Replace with an offline test")
-    def test_certificate_with_no_cn(self):
-        # Given a server to scan that has a certificate with no CN
-        server_location = ServerNetworkLocation("no-common-name.badssl.com", 443)
-        server_info = check_connectivity_to_server_and_return_info(
-            server_location,
-            network_configuration=ServerNetworkConfiguration(
-                # The baddsl.com servers are flaky, so we need more retries
-                tls_server_name_indication=server_location.hostname,
-                network_max_retries=10,
-            ),
-        )
-
-        # When running the scan, it succeeds
-        plugin_result = CertificateInfoImplementation.scan_server(server_info)
-        assert plugin_result.certificate_deployments[0].received_certificate_chain
-
-    @pytest.mark.skip("badssl.com has become too flaky; TODO(AD): Replace with an offline test")
-    def test_certificate_with_no_subject(self):
-        # Given a server to scan that has a certificate with no Subject
-        server_location = ServerNetworkLocation("no-subject.badssl.com", 443)
-        server_info = check_connectivity_to_server_and_return_info(
-            server_location,
-            network_configuration=ServerNetworkConfiguration(
-                # The baddsl.com servers are flaky, so we need more retries
-                tls_server_name_indication=server_location.hostname,
-                network_max_retries=10,
-            ),
-        )
-
-        # When running the scan, it succeeds
-        plugin_result = CertificateInfoImplementation.scan_server(server_info)
-
-        assert plugin_result.certificate_deployments[0].received_certificate_chain
 
     def test_certificate_with_scts(self):
         # Given a server to scan that has a certificate with SCTS

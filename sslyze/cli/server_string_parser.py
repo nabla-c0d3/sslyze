@@ -35,11 +35,13 @@ class CommandLineServerStringParser:
             (host, port) = cls._parse_ipv6_server_string(server_str)
         else:
             # Look for ipv6 hint in the ip
+            ip_port = None
             if ip is not None and "[" in ip:
-                (ip, port) = cls._parse_ipv6_server_string(ip)
+                (ip, ip_port) = cls._parse_ipv6_server_string(ip)
 
             # Fallback to ipv4
-            (host, port) = cls._parse_ipv4_server_string(server_str)
+            (host, host_port) = cls._parse_ipv4_server_string(server_str)
+            port = host_port if host_port is not None else ip_port
 
         return host, ip, port
 
@@ -48,9 +50,16 @@ class CommandLineServerStringParser:
         host = server_str
         port = None
         if ":" in server_str:
-            host = (server_str.split(":"))[0]  # hostname or ipv4 address
+            parts = server_str.split(":")
+            if len(parts) != 2:
+                # More than one colon: either trailing garbage or a bare
+                # IPv6 address, which must use the [addr]:port format
+                raise InvalidServerStringError(
+                    server_string=server_str, error_message=cls.SERVER_STRING_ERROR_BAD_PORT
+                )
+            host = parts[0]  # hostname or ipv4 address
             try:
-                port = int((server_str.split(":"))[1])
+                port = int(parts[1])
             except ValueError:  # Port is not an int
                 raise InvalidServerStringError(server_string=server_str, error_message=cls.SERVER_STRING_ERROR_BAD_PORT)
 

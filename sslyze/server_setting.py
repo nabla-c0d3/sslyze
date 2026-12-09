@@ -3,7 +3,7 @@ from base64 import b64encode
 from dataclasses import dataclass
 from enum import Enum
 from pathlib import Path
-from urllib.parse import quote, urlparse
+from urllib.parse import urlparse
 
 from nassl.base_ssl_client import OpenSslFileTypeEnum
 from nassl.openssl_1_1_1.ssl_client import SslClient_OpenSSL_1_1_1
@@ -43,7 +43,10 @@ class HttpProxySettings:
         if not self.basic_auth_password:
             raise ValueError("No password configured for Basic Auth")
 
-        basic_auth_token = b64encode(f"{quote(self.basic_auth_user)}:{quote(self.basic_auth_password)}".encode())
+        # RFC 7617: the token is base64("user:password") with the raw
+        # credentials; percent-encoding them would break authentication
+        # against standard proxies.
+        basic_auth_token = b64encode(f"{self.basic_auth_user}:{self.basic_auth_password}".encode())
         return basic_auth_token.decode("utf-8")
 
 

@@ -1,3 +1,4 @@
+import socket
 import threading
 
 import pytest
@@ -110,3 +111,43 @@ class TestServerConnectivityTesterWithProxy:
                 server_location=server_location,
                 network_configuration=ServerNetworkConfiguration.default_for_server_location(server_location),
             )
+
+    def test_via_http_proxy_but_proxy_closed_connection(self):
+        # Given an HTTP proxy that closes the connection without replying to the CONNECT request
+        with socket.create_server(("127.0.0.1", 0)) as proxy_socket:
+
+            def close_connection_after_connect_request():
+                client_socket, _ = proxy_socket.accept()
+                # Read the CONNECT request so that close() sends a FIN instead of a RST
+                client_socket.recv(4096)
+                client_socket.close()
+
+            threading.Thread(target=close_connection_after_connect_request, daemon=True).start()
+
+            # And a server location configured with this proxy
+            server_location = ServerNetworkLocation(
+                hostname="www.google.com",
+                port=443,
+                http_proxy_settings=HttpProxySettings("127.0.0.1", proxy_socket.getsockname()[1]),
+            )
+
+            # When testing connectivity; in a daemon thread so that the test fails instead of hanging forever
+            connectivity_errors = []
+
+            def check_connectivity():
+                try:
+                    check_connectivity_to_server(
+                        server_location=server_location,
+                        network_configuration=ServerNetworkConfiguration.default_for_server_location(server_location),
+                    )
+                except ConnectionToHttpProxyFailed as e:
+                    connectivity_errors.append(e)
+
+            connectivity_thread = threading.Thread(target=check_connectivity, daemon=True)
+            connectivity_thread.start()
+            connectivity_thread.join(timeout=10)
+
+        # It fails with the right error
+        assert not connectivity_thread.is_alive(), "Connectivity testing did not return"
+        assert len(connectivity_errors) == 1
+        assert isinstance(connectivity_errors[0], HttpProxyRejectedConnection)

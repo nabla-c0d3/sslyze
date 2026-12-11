@@ -128,7 +128,7 @@ class _SupportedGroupsCliConnector(ScanCommandCliConnector[SupportedGroupsScanRe
             result_as_txt.append(
                 cls._format_field(
                     "Post-Quantum Key Exchange:",
-                    "OK - Server supports at least one Post-Quantum/hybrid key exchange group. It is protected against 'harvest now, decrypt later' attacks.",
+                    "OK - Server supports at least one Post-Quantum/hybrid key exchange group. A connection is only protected against 'harvest now, decrypt later' attacks if such a group is negotiated, which also depends on the client's offer and the server's preference.",
                 )
             )
             result_as_txt.append(

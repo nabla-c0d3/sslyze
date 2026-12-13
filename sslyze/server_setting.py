@@ -3,7 +3,7 @@ from base64 import b64encode
 from dataclasses import dataclass
 from enum import Enum
 from pathlib import Path
-from urllib.parse import urlparse
+from urllib.parse import unquote, urlparse
 
 from nassl.base_ssl_client import OpenSslFileTypeEnum
 from nassl.openssl_1_1_1.ssl_client import SslClient_OpenSSL_1_1_1
@@ -34,7 +34,12 @@ class HttpProxySettings:
             raise ValueError("Invalid URL scheme")
 
         port = parsed_url.port if parsed_url.port else default_port
-        return cls(parsed_url.hostname, port, parsed_url.username, parsed_url.password)
+        # A credential holding a reserved character such as "@" or ":" is
+        # percent-encoded in the URL, and the proxy expects the raw value in
+        # the Basic Auth token, so decode both here rather than at the header.
+        username = unquote(parsed_url.username) if parsed_url.username else None
+        password = unquote(parsed_url.password) if parsed_url.password else None
+        return cls(parsed_url.hostname, port, username, password)
 
     @property
     def proxy_authorization_header(self) -> str | None:

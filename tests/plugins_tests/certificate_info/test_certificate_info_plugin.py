@@ -186,17 +186,57 @@ class TestCertificateInfoPlugin:
         assert CertificateInfoImplementation.cli_connector_cls.result_to_console_output(plugin_result)
         assert CertificateInfoScanResultAsJson.model_validate(plugin_result).model_dump_json()
 
-    @pytest.mark.skip("Can no longer build a verified because CA cert expired")
+    def test_sha256_chain(self):
+        # Given a server to scan that has a SHA256-signed certificate issued by a trusted CA
+        certificates_path = Path(__file__).parent / "certificates"
+        with PythonTlsServer(
+            server_certificate_path=certificates_path / "leaf-signed-with-sha256.pem",
+            should_allow_insecure_algorithms=True,
+        ) as server:
+            server_location = ServerNetworkLocation(
+                hostname=server.hostname, port=server.port, ip_address=server.ip_address
+            )
+            server_info = check_connectivity_to_server_and_return_info(server_location)
+
+            # When running the scan, it succeeds
+            plugin_result = CertificateInfoImplementation.scan_server(
+                server_info, CertificateInfoExtraArgument(custom_ca_file=certificates_path / "test-ca.pem")
+            )
+
+        # And the verified chain was built
+        deployment = plugin_result.certificate_deployments[0]
+        assert deployment.verified_certificate_chain
+
+        # And no SHA1 signature was detected
+        assert deployment.verified_chain_has_sha1_signature is False
+
     def test_sha1_chain(self):
-        # Given a server to scan that has a SHA1-signed certificate
-        server_location = ServerNetworkLocation("sha1-intermediate.badssl.com", 443)
-        server_info = check_connectivity_to_server_and_return_info(server_location)
+        # Given a server to scan that has a SHA1-signed certificate issued by a trusted CA
+        certificates_path = Path(__file__).parent / "certificates"
+        with PythonTlsServer(
+            server_certificate_path=certificates_path / "leaf-signed-with-sha1.pem",
+            should_allow_insecure_algorithms=True,
+        ) as server:
+            server_location = ServerNetworkLocation(
+                hostname=server.hostname, port=server.port, ip_address=server.ip_address
+            )
+            server_info = check_connectivity_to_server_and_return_info(server_location)
 
-        # When running the scan
-        plugin_result = CertificateInfoImplementation.scan_server(server_info)
+            # When running the scan, it succeeds
+            plugin_result = CertificateInfoImplementation.scan_server(
+                server_info, CertificateInfoExtraArgument(custom_ca_file=certificates_path / "test-ca.pem")
+            )
 
-        # The SHA1 signature is detected
-        assert plugin_result.certificate_deployments[0].verified_chain_has_sha1_signature
+        # But the verified chain could not be built because the cryptography module, responsible for chain validation,
+        #  rejects SHA1 signatures
+        deployment = plugin_result.certificate_deployments[0]
+        assert not deployment.verified_certificate_chain
+        assert any(
+            "Forbidden signature algorithm" in res.validation_error for res in deployment.path_validation_results
+        )
+
+        # And hence the deprecated SHA1 field is not set
+        assert deployment.verified_chain_has_sha1_signature is None
 
     def test_certificate_with_scts(self):
         # Given a server to scan that has a certificate with SCTS

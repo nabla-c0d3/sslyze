@@ -191,16 +191,6 @@ class _CertificateInfoCliConnector(
         )
         deployment_as_txt.append(cls._format_field("Received Chain Order:", chain_order_txt))
 
-        if cert_deployment.verified_certificate_chain:
-            sha1_text = (
-                "OK - No SHA1-signed certificate in the verified certificate chain"
-                if not cert_deployment.verified_chain_has_sha1_signature
-                else "INSECURE - SHA1-signed certificate in the verified certificate chain"
-            )
-        else:
-            sha1_text = cls.NO_VERIFIED_CHAIN_ERROR_TXT
-        deployment_as_txt.append(cls._format_field("Verified Chain contains SHA1:", sha1_text))
-
         # Extensions section
         deployment_as_txt.append(cls._format_subtitle("Certificate Extensions"))
 

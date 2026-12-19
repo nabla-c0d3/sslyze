@@ -65,7 +65,7 @@ class CertificateInfoScanResult(ScanCommandResult):
 _ListofPemCertificatesAndOptionalOcspResponse = tuple[list[str], OCSP_RESPONSE | None]
 
 
-class CertificateInfoImplementation(ScanCommandImplementation[CertificateInfoScanResult, None]):
+class CertificateInfoImplementation(ScanCommandImplementation[CertificateInfoScanResult, CertificateInfoExtraArgument]):
     """Retrieve and analyze a server's certificate(s) to verify its validity."""
 
     cli_connector_cls = _CertificateInfoCliConnector

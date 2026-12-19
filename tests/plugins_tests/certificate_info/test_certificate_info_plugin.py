@@ -1,15 +1,50 @@
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 import pytest
+from cryptography import x509
+from cryptography.hazmat.primitives import hashes, serialization
+from cryptography.hazmat.primitives.asymmetric import rsa
 from cryptography.x509.ocsp import OCSPResponseStatus
+from cryptography.x509.oid import NameOID
 
 from sslyze.plugins.certificate_info.implementation import CertificateInfoExtraArgument, CertificateInfoImplementation
+from sslyze.plugins.certificate_info.json_output import CertificateInfoScanResultAsJson
 from sslyze.server_setting import ServerNetworkConfiguration, ServerNetworkLocation
 from tests.connectivity_utils import check_connectivity_to_server_and_return_info
 from tests.markers import can_only_run_on_linux_64
-from tests.openssl_server import ClientAuthConfigEnum, LegacyOpenSslServer, ModernOpenSslServer
+from tests.openssl_server import (
+    DEFAULT_SERVER_KEY_PATH,
+    ClientAuthConfigEnum,
+    LegacyOpenSslServer,
+    ModernOpenSslServer,
+)
 from tests.python_tls_server import PythonTlsServer
 from tests.server_connectivity_tests.test_direct_connection import is_ipv6_available
+
+
+def _create_certificate_for_default_server_key(subject: x509.Name, dns_names: list[str]) -> x509.Certificate:
+    """Create a certificate that can be served by PythonTlsServer using its default private key."""
+    private_key = serialization.load_pem_private_key(DEFAULT_SERVER_KEY_PATH.read_bytes(), password=None)
+    assert isinstance(private_key, rsa.RSAPrivateKey)
+
+    now = datetime.now(timezone.utc)
+    return (
+        x509.CertificateBuilder()
+        .subject_name(subject)
+        # RFC 5280 requires a non-empty issuer, even when the subject is empty
+        .issuer_name(x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, "SSLyze test issuer")]))
+        .public_key(private_key.public_key())
+        .serial_number(x509.random_serial_number())
+        .not_valid_before(now - timedelta(days=1))
+        .not_valid_after(now + timedelta(days=1))
+        .add_extension(
+            x509.SubjectAlternativeName([x509.DNSName(name) for name in dns_names]),
+            # RFC 5280 requires the SAN extension to be critical when the subject is empty
+            critical=not subject.rdns,
+        )
+        .sign(private_key, hashes.SHA256())
+    )
 
 
 class TestCertificateInfoPlugin:
@@ -110,21 +145,46 @@ class TestCertificateInfoPlugin:
         assert plugin_result.certificate_deployments[0].received_chain_has_valid_order
         assert plugin_result.certificate_deployments[0].received_chain_contains_anchor_certificate is None
 
-    @pytest.mark.skip("badssl.com has become too flaky; TODO(AD): Replace with an offline test")
-    def test_1000_sans_chain(self):
-        # Given a server to scan that has a leaf cert with 1000 SANs
-        server_location = ServerNetworkLocation("1000-sans.badssl.com", 443)
-        server_info = check_connectivity_to_server_and_return_info(
-            server_location,
-            network_configuration=ServerNetworkConfiguration(
-                # The baddsl.com servers are flaky, so we need more retries
-                tls_server_name_indication=server_location.hostname,
-                network_max_retries=10,
+    @pytest.mark.parametrize(
+        ("subject", "dns_names"),
+        [
+            # A certificate with 1000 SANs
+            pytest.param(
+                x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, "example.com")]),
+                [f"host{i}.example.com" for i in range(1000)],
+                id="1000 SANs",
             ),
-        )
+            # A certificate with no Common Name
+            pytest.param(
+                x509.Name([x509.NameAttribute(NameOID.ORGANIZATION_NAME, "SSLyze")]),
+                ["example.com"],
+                id="no common name",
+            ),
+            # A certificate with no subject at all
+            pytest.param(x509.Name([]), ["example.com"], id="no subject"),
+        ],
+    )
+    def test_unusual_leaf_certificate(self, tmp_path: Path, subject: x509.Name, dns_names: list[str]):
+        # Given a server to scan that has an unusual leaf certificate
+        certificate = _create_certificate_for_default_server_key(subject, dns_names)
+        certificate_path = tmp_path / "certificate.pem"
+        certificate_path.write_bytes(certificate.public_bytes(serialization.Encoding.PEM))
+        with PythonTlsServer(server_certificate_path=certificate_path) as server:
+            server_location = ServerNetworkLocation(
+                hostname=server.hostname, port=server.port, ip_address=server.ip_address
+            )
+            server_info = check_connectivity_to_server_and_return_info(server_location)
 
-        # When running the scan, it succeeds
-        CertificateInfoImplementation.scan_server(server_info)
+            # When running the scan, it succeeds
+            plugin_result = CertificateInfoImplementation.scan_server(server_info)
+
+        # And the certificate was returned
+        assert len(plugin_result.certificate_deployments) == 1
+        assert plugin_result.certificate_deployments[0].received_certificate_chain == [certificate]
+
+        # And the result can be converted to console and JSON outputs
+        assert CertificateInfoImplementation.cli_connector_cls.result_to_console_output(plugin_result)
+        assert CertificateInfoScanResultAsJson.model_validate(plugin_result).model_dump_json()
 
     @pytest.mark.skip("Can no longer build a verified because CA cert expired")
     def test_sha1_chain(self):
@@ -137,41 +197,6 @@ class TestCertificateInfoPlugin:
 
         # The SHA1 signature is detected
         assert plugin_result.certificate_deployments[0].verified_chain_has_sha1_signature
-
-    @pytest.mark.skip("badssl.com has become too flaky; TODO(AD): Replace with an offline test")
-    def test_certificate_with_no_cn(self):
-        # Given a server to scan that has a certificate with no CN
-        server_location = ServerNetworkLocation("no-common-name.badssl.com", 443)
-        server_info = check_connectivity_to_server_and_return_info(
-            server_location,
-            network_configuration=ServerNetworkConfiguration(
-                # The baddsl.com servers are flaky, so we need more retries
-                tls_server_name_indication=server_location.hostname,
-                network_max_retries=10,
-            ),
-        )
-
-        # When running the scan, it succeeds
-        plugin_result = CertificateInfoImplementation.scan_server(server_info)
-        assert plugin_result.certificate_deployments[0].received_certificate_chain
-
-    @pytest.mark.skip("badssl.com has become too flaky; TODO(AD): Replace with an offline test")
-    def test_certificate_with_no_subject(self):
-        # Given a server to scan that has a certificate with no Subject
-        server_location = ServerNetworkLocation("no-subject.badssl.com", 443)
-        server_info = check_connectivity_to_server_and_return_info(
-            server_location,
-            network_configuration=ServerNetworkConfiguration(
-                # The baddsl.com servers are flaky, so we need more retries
-                tls_server_name_indication=server_location.hostname,
-                network_max_retries=10,
-            ),
-        )
-
-        # When running the scan, it succeeds
-        plugin_result = CertificateInfoImplementation.scan_server(server_info)
-
-        assert plugin_result.certificate_deployments[0].received_certificate_chain
 
     def test_certificate_with_scts(self):
         # Given a server to scan that has a certificate with SCTS

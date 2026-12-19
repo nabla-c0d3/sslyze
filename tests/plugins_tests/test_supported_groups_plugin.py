@@ -1,3 +1,8 @@
+import socketserver
+from collections.abc import Callable
+from threading import Thread
+
+import pytest
 from nassl.ephemeral_key_info import OpenSslGroupNameEnum
 
 from sslyze import ServerNetworkLocation
@@ -110,6 +115,78 @@ class TestSupportedGroupsPluginWithNoUsableTlsVersion:
         # And the result can be converted to JSON
         result_as_json = SupportedGroupsScanResultAsJson.model_validate(result).model_dump_json()
         assert result_as_json
+
+
+def _reply_with_unexpected_message_alert(client_hello: bytes) -> bytes:
+    """What Java servers send when they support none of the groups offered by the client."""
+    return bytes.fromhex("15 0303 0002 02 0a")
+
+
+def _reply_with_hello_retry_request_for_other_group(client_hello: bytes) -> bytes:
+    """What wolfSSL servers before 5.9.4 send in this case: a request to use a group that was not offered (secp256k1)."""
+    if bytes.fromhex("002b 0003 02 0304") not in client_hello:
+        # This is not a TLS 1.3 ClientHello
+        return bytes.fromhex("15 0303 0002 02 28")  # handshake_failure
+
+    session_id = client_hello[44:76]
+    return (
+        bytes.fromhex("16 0303 0058 02 000054 0303")
+        + bytes.fromhex("cf21ad74e59a6111be1d8c021e65b891c2a211167abb8c5e079e09e2c8a8339c")  # HelloRetryRequest
+        + bytes([len(session_id)])
+        + session_id
+        + bytes.fromhex("1301 00 000c")  # TLS_AES_128_GCM_SHA256, no compression, length of the extensions
+        + bytes.fromhex("002b 0002 0304")  # supported_versions: TLS 1.3
+        + bytes.fromhex("0033 0002 0016")  # key_share: secp256k1
+    )
+
+
+class _ServerWithFixedReply(socketserver.ThreadingTCPServer):
+    """Replies to every ClientHello with the result of get_reply()."""
+
+    daemon_threads = True
+
+    def __init__(self, get_reply: Callable[[bytes], bytes]) -> None:
+        class Handler(socketserver.BaseRequestHandler):
+            def handle(self) -> None:
+                self.request.sendall(get_reply(self.request.recv(4096)))
+                # Wait for the client to close the connection so that it receives the reply
+                while self.request.recv(4096):
+                    pass
+
+        super().__init__(("127.0.0.1", 0), Handler)
+
+    def handle_error(self, request: object, client_address: object) -> None:
+        # The client can reset the connection
+        pass
+
+
+class TestSupportedGroupsPluginWithUnusualRejection:
+    @pytest.mark.parametrize(
+        "get_reply", [_reply_with_unexpected_message_alert, _reply_with_hello_retry_request_for_other_group]
+    )
+    def test_groups_are_rejected(self, get_reply: Callable[[bytes], bytes]) -> None:
+        # Given a TLS 1.3 server that does not send a handshake_failure alert when it supports none of the client's groups
+        with _ServerWithFixedReply(get_reply) as server:
+            Thread(target=server.serve_forever, daemon=True).start()
+            server_info = ServerConnectivityInfoFactory.create(
+                server_location=ServerNetworkLocation("localhost", server.server_address[1], "127.0.0.1"),
+                tls_probing_result=ServerTlsProbingResult(
+                    highest_tls_version_supported=TlsVersionEnum.TLS_1_3,
+                    cipher_suite_supported="TLS_AES_128_GCM_SHA256",
+                    client_auth_requirement=ClientAuthRequirementEnum.DISABLED,
+                    supports_ecdh_key_exchange=True,
+                ),
+            )
+
+            # When scanning for supported groups, it succeeds
+            result: SupportedGroupsScanResult = SupportedGroupsImplementation.scan_server(server_info)
+            server.shutdown()
+
+        # And the groups were detected as rejected
+        assert result.supported_elliptic_curve_groups == []
+        assert result.rejected_elliptic_curve_groups
+        assert result.supported_post_quantum_groups == []
+        assert result.rejected_post_quantum_groups
 
 
 @can_only_run_on_linux_64

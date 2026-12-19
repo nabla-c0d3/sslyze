@@ -141,12 +141,18 @@ _HANDSHAKE_REJECTED_TLS_ERRORS = {
 }
 
 
-# The groups offered by the OpenSSL 4.0.0 client for TLS 1.3: the groups of the OpenSSL 1.1.1 client plus X25519MLKEM768,
-# with key shares (the "*" prefix) for X25519MLKEM768 and X25519
-# The OpenSSL 4.0.0 default groups are not used as some servers fail the handshake after sending a HelloRetryRequest
-# for one of them (SecP256r1MLKEM768), and sending only an X25519 key share makes some servers send a HelloRetryRequest
-# for X25519MLKEM768 and then reject early data
-_TLS_1_3_GROUPS_FOR_OPENSSL_4_0_0 = "*X25519MLKEM768:*x25519:secp256r1:x448:secp521r1:secp384r1"
+# The groups offered by the OpenSSL 4.0.0 client for TLS 1.3: the groups of the OpenSSL 1.1.1 client plus the
+# post-quantum/hybrid groups, as some servers only accept one of them
+# https://github.com/nabla-c0d3/sslyze/issues/755
+# Key shares (the "*" prefix) are sent for:
+# - X25519MLKEM768 and X25519, as sending only an X25519 key share makes some servers send a HelloRetryRequest for
+#   X25519MLKEM768 and then reject early data
+# - SecP256r1MLKEM768, as some servers (such as tls13.1d.pw) intermittently fail the handshake if this group is offered
+#   without a key share
+_TLS_1_3_GROUPS_FOR_OPENSSL_4_0_0 = (
+    "*X25519MLKEM768:*x25519:secp256r1:x448:secp521r1:secp384r1"
+    ":*SecP256r1MLKEM768:SecP384r1MLKEM1024:MLKEM512:MLKEM768:MLKEM1024"
+)
 
 
 class NoCiphersAvailableBugInSSlyze(Exception):

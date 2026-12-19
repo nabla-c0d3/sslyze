@@ -3,6 +3,7 @@ import socket
 import ssl
 
 import pytest
+from nassl.ephemeral_key_info import OpenSslGroupNameEnum
 
 from sslyze.errors import (
     ConnectionToServerFailed,
@@ -217,9 +218,23 @@ class TestServerConnectivityTester:
                 )
 
     @can_only_run_on_linux_64
-    def test_server_only_supports_post_quantum_group(self) -> None:
-        # Given a TLS 1.3 server that only accepts a post-quantum/hybrid group
-        with S_Server_OpenSSL_4_0_0(groups="X25519MLKEM768", should_only_support_tls_1_3=True) as server:
+    @pytest.mark.parametrize(
+        "pq_group",
+        [
+            # Hybrid group, key share sent by SSLyze upfront
+            OpenSslGroupNameEnum.X25519MLKEM768,
+            # The next 3 cases are for https://github.com/nabla-c0d3/sslyze/issues/755
+            # Hybrid group, key share sent upfront because tls13.1d.pw intermittently fails the handshake without it
+            OpenSslGroupNameEnum.SecP256r1MLKEM768,
+            # Hybrid group, no key share sent upfront: the server has to send a HelloRetryRequest
+            OpenSslGroupNameEnum.SecP384r1MLKEM1024,
+            # Pure post-quantum group, no key share sent upfront: the server has to send a HelloRetryRequest
+            OpenSslGroupNameEnum.MLKEM768,
+        ],
+    )
+    def test_server_only_supports_post_quantum_group(self, pq_group: OpenSslGroupNameEnum) -> None:
+        # Given a TLS 1.3 server that only accepts a specific post-quantum/hybrid group
+        with S_Server_OpenSSL_4_0_0(groups=pq_group.value, should_only_support_tls_1_3=True) as server:
             server_location = ServerNetworkLocation(
                 hostname=server.hostname, ip_address=server.ip_address, port=server.port
             )

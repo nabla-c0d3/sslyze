@@ -207,8 +207,8 @@ class TestCertificateInfoPlugin:
         deployment = plugin_result.certificate_deployments[0]
         assert deployment.verified_certificate_chain
 
-        # And no SHA1 signature was detected
-        assert deployment.verified_chain_has_sha1_signature is False
+        # And the deprecated SHA1 field is not set
+        assert deployment.verified_chain_has_sha1_signature is None
 
     def test_sha1_chain(self):
         # Given a server to scan that has a SHA1-signed certificate issued by a trusted CA

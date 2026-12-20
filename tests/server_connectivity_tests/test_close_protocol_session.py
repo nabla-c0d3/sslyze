@@ -3,25 +3,52 @@ import time
 
 import pytest
 
-from sslyze.connection_helpers.opportunistic_tls_helpers import ProtocolWithOpportunisticTlsEnum
 from sslyze.errors import ServerRejectedOpportunisticTlsNegotiation
 from sslyze.server_connectivity import check_connectivity_to_server
 from sslyze.server_setting import ServerNetworkConfiguration, ServerNetworkLocation
-from tests.smtp_server import SmtpServer
+from tests.opportunistic_tls_servers import FtpServer, ImapServer, OpportunisticTlsServer, Pop3Server, SmtpServer
 
 
-def _check_connectivity(server: SmtpServer) -> None:
+def _check_connectivity(server: OpportunisticTlsServer) -> None:
     check_connectivity_to_server(
         server_location=ServerNetworkLocation(hostname=server.hostname, ip_address=server.ip_address, port=server.port),
         network_configuration=ServerNetworkConfiguration(
-            tls_server_name_indication=server.hostname,
-            tls_opportunistic_encryption=ProtocolWithOpportunisticTlsEnum.SMTP,
+            tls_server_name_indication=server.hostname, tls_opportunistic_encryption=server.PROTOCOL
         ),
     )
 
 
+class TestCloseProtocolSession:
+    """SMTP has additional logic and is tested in TestSmtpQuit."""
+
+    @pytest.mark.parametrize("server_cls", [ImapServer, Pop3Server, FtpServer])
+    def test_close_command_sent_over_tls(self, server_cls: type[OpportunisticTlsServer]) -> None:
+        # Given a server that supports opportunistic TLS
+        with server_cls() as server:
+            # When completing a TLS handshake with it to check connectivity, it succeeds
+            _check_connectivity(server)
+
+        # And the right command was sent within the TLS channel to cleanly close the connection
+        assert server.CLOSE_SESSION_COMMAND in server.commands_received_over_tls
+        assert server.CLOSE_SESSION_COMMAND not in server.commands_received_in_plaintext
+
+    @pytest.mark.parametrize("server_cls", [ImapServer, Pop3Server, FtpServer])
+    def test_close_command_sent_in_plaintext_when_starttls_fails(
+        self, server_cls: type[OpportunisticTlsServer]
+    ) -> None:
+        # Given a server that rejects the upgrade to TLS
+        server = server_cls(replies={server_cls.START_TLS_COMMAND: b"Rejected\r\n"})
+
+        # When connecting to it, the right error is reported
+        with server, pytest.raises(ServerRejectedOpportunisticTlsNegotiation, match="was rejected"):
+            _check_connectivity(server)
+
+        # And the right command was sent to cleanly close the connection
+        assert server.commands_received_in_plaintext == [server.START_TLS_COMMAND, server.CLOSE_SESSION_COMMAND]
+
+
 class TestSmtpQuit:
-    """Tests for https://github.com/nabla-c0d3/sslyze/issues/720."""
+    """Tests for https://github.com/nabla-c0d3/sslyze/issues/720 - SMTP has additional logic."""
 
     @pytest.mark.parametrize(
         "tls_version",

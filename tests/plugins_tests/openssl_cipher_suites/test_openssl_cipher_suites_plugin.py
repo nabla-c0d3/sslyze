@@ -19,7 +19,7 @@ from sslyze.server_setting import ServerNetworkConfiguration, ServerNetworkLocat
 from tests.connectivity_utils import check_connectivity_to_server_and_return_info
 from tests.markers import can_only_run_on_linux_64
 from tests.openssl_server import ClientAuthConfigEnum, LegacyOpenSslServer, ModernOpenSslServer, S_Server_OpenSSL_4_0_0
-from tests.smtp_server import SmtpServer
+from tests.opportunistic_tls_servers import SmtpServer
 
 
 # Tests for the legacy cipher suite preference test, which was removed and will be turned into a full-fledged plugin

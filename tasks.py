@@ -3,6 +3,7 @@ from pathlib import Path
 from sys import platform
 
 from invoke.context import Context
+from invoke.exceptions import Exit
 from invoke.tasks import task
 
 from sslyze.__version__ import __version__
@@ -36,6 +37,12 @@ def release(ctx: Context) -> None:
         print("Cancelled")
         return
 
+    # Ensure the table of cipher suites matches the version of nassl
+    from scripts.generate_testable_cipher_suites import is_table_up_to_date
+
+    if not is_table_up_to_date():
+        raise Exit("The table of cipher suites is outdated: run `invoke gen-cipher-suites` and commit the result")
+
     # Ensure the API samples work
     ctx.run("python api_sample.py")
 
@@ -65,3 +72,10 @@ def gen_json_schema(ctx: Context) -> None:
     json_schema = SslyzeOutputAsJson.model_json_schema()
     json_schema_file = Path(__file__).parent / "json_output_schema.json"
     json_schema_file.write_text(json.dumps(json_schema, indent=2))
+
+
+@task
+def gen_cipher_suites(ctx: Context) -> None:
+    from scripts.generate_testable_cipher_suites import TABLE_PATH, generate_table_file_content
+
+    TABLE_PATH.write_text(generate_table_file_content())

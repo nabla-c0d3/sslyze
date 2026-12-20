@@ -10,7 +10,11 @@ from nassl.openssl_1_1_1.ssl_client import SslClient_OpenSSL_1_1_1
 from nassl.openssl_4_0_0.ssl_client import SslClient_OpenSSL_4_0_0
 
 from sslyze.connection_helpers.http_response_parser import HttpResponseParser
-from sslyze.connection_helpers.opportunistic_tls_helpers import OpportunisticTlsError, get_opportunistic_tls_helper
+from sslyze.connection_helpers.opportunistic_tls_helpers import (
+    OpportunisticTlsError,
+    _OpportunisticTlsHelper,
+    get_opportunistic_tls_helper,
+)
 from sslyze.errors import (
     ConnectionToHttpProxyFailed,
     ConnectionToHttpProxyTimedOut,
@@ -177,6 +181,7 @@ class SslConnection:
     ) -> None:
         self._server_location = server_location
         self._network_configuration = network_configuration
+        self._opportunistic_tls_helper: _OpportunisticTlsHelper | None = None
 
         # Auto-select the OpenSSL version based on the TLS version if not specified
         final_openssl_version: OpenSslVersionEnum
@@ -271,14 +276,19 @@ class SslConnection:
 
         # Do the Opportunistic/StartTLS negotiation if needed
         if self._network_configuration.tls_opportunistic_encryption:
-            opportunistic_tls_helper = get_opportunistic_tls_helper(
+            self._opportunistic_tls_helper = get_opportunistic_tls_helper(
                 self._network_configuration.tls_opportunistic_encryption,
                 self._network_configuration.xmpp_to_hostname,
                 self._network_configuration.smtp_ehlo_hostname,
             )
             try:
-                opportunistic_tls_helper.prepare_socket_for_tls_handshake(sock)
+                self._opportunistic_tls_helper.prepare_socket_for_tls_handshake(sock)
+            except OSError:
+                # The SSL client does not own the socket yet so close() would not close it
+                sock.close()
+                raise
             except OpportunisticTlsError as e:
+                sock.close()
                 raise ServerRejectedOpportunisticTlsNegotiation(
                     server_location=self._server_location,
                     error_message=e.args[0],
@@ -395,4 +405,6 @@ class SslConnection:
             raise
 
     def close(self) -> None:
+        if self._opportunistic_tls_helper and self.ssl_client.is_handshake_completed():
+            self._opportunistic_tls_helper.close_protocol_session_after_tls_handshake(self.ssl_client)
         self.ssl_client.shutdown()

@@ -19,7 +19,7 @@ from sslyze.server_setting import ServerNetworkConfiguration, ServerNetworkLocat
 from tests.connectivity_utils import check_connectivity_to_server_and_return_info
 from tests.markers import can_only_run_on_linux_64
 from tests.openssl_server import ClientAuthConfigEnum, LegacyOpenSslServer, ModernOpenSslServer, S_Server_OpenSSL_4_0_0
-from tests.python_tls_server import PythonTlsServer
+from tests.smtp_server import SmtpServer
 
 
 # Tests for the legacy cipher suite preference test, which was removed and will be turned into a full-fledged plugin
@@ -468,11 +468,10 @@ class TestCipherSuitesPluginWithLocalServer:
         assert result_as_json
 
 
-# PythonTlsServer runs on all platforms
-class TestCipherSuitesPluginWithPythonTlsServer:
+class TestCipherSuitesPluginWithSmtpServer:
     def test_smtp(self) -> None:
         # Given an SMTP server to scan
-        with PythonTlsServer(should_do_smtp_starttls=True) as server:
+        with SmtpServer() as server:
             server_location = ServerNetworkLocation(
                 hostname=server.hostname, ip_address=server.ip_address, port=server.port
             )

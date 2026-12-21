@@ -65,6 +65,17 @@ class _SmtpHelper(_OpportunisticTlsHelper):
         self._smtp_ehlo_hostname = smtp_ehlo_hostname
 
     def prepare_socket_for_tls_handshake(self, sock: socket.socket) -> None:
+        try:
+            self._negotiate_starttls(sock)
+        except OpportunisticTlsError:
+            # The server is not going to be scanned: end the SMTP session politely instead of dropping it
+            try:
+                sock.sendall(b"QUIT\r\n")
+            except OSError:
+                pass
+            raise
+
+    def _negotiate_starttls(self, sock: socket.socket) -> None:
         # SMTP parsing has some complicated areas and some unusual but legal
         # server behavior - this code uses Python's smtplib to handle the protocol.
         smtp = SMTP(local_hostname=self._smtp_ehlo_hostname)

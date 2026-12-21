@@ -145,6 +145,41 @@ _HANDSHAKE_REJECTED_TLS_ERRORS = {
 }
 
 
+# The errors below mean that the server processed the client hello and did not accept any of the cipher suites, or
+# the TLS version. The other errors (from above) could have a different cause (network glitch, server that cannot handle a
+# large client hello, issue with the specific cipher suite or certificate that was picked, etc.)
+# When adding an error above, also add it here if it fits; if it is left out, it is treated as inconclusive, which is
+# safe but uses more connections when scanning for cipher suites
+NO_SHARED_CIPHER_SUITE_OR_TLS_VERSION_TLS_ERRORS = {
+    _HANDSHAKE_REJECTED_TLS_ERRORS[openssl_error]
+    for openssl_error in [
+        "sslv3 alert handshake failure",
+        "tls alert handshake failure",
+        "insufficient security",
+        # SSL 2.0 server that does not support any of the cipher suites
+        "peer error no cipher",
+        "no cipher list",
+        # The server does not support the TLS version
+        "tlsv1 alert protocol version",
+        "wrong version number",
+        "wrong ssl version",
+        "unsupported protocol",
+    ]
+}
+
+# The errors below mean that the server picked one of the cipher suites offered by the client, but the handshake then
+# failed because of that specific cipher suite (for example, a misconfigured server that sends a certificate that cannot
+# be used with it). They say nothing about the other cipher suites offered by the client
+PICKED_CIPHER_SUITE_FAILED_TLS_ERRORS = {
+    _HANDSHAKE_REJECTED_TLS_ERRORS[openssl_error]
+    for openssl_error in [
+        "wrong certificate type",
+        "certificate unknown",
+        "tlsv1 alert decrypt error",
+    ]
+}
+
+
 # The groups offered by the OpenSSL 4.0.0 client for TLS 1.3: the groups of the OpenSSL 1.1.1 client plus the
 # post-quantum/hybrid groups, as some servers only accept one of them
 # https://github.com/nabla-c0d3/sslyze/issues/755

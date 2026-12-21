@@ -2,14 +2,17 @@ from dataclasses import dataclass
 from operator import attrgetter
 from typing import ClassVar
 
-from sslyze.connection_helpers.tls_connection import NoCiphersAvailableBugInSSlyze
 from sslyze.plugins.openssl_cipher_suites._cli_connector import _CipherSuitesCliConnector
 from sslyze.plugins.openssl_cipher_suites._test_cipher_suite import (
     CipherSuiteAcceptedByServer,
     CipherSuiteRejectedByServer,
-    connect_with_cipher_suite,
+    find_cipher_suites_accepted_by_server,
+    split_into_batches,
 )
-from sslyze.plugins.openssl_cipher_suites.cipher_suites import retrieve_all_testable_cipher_suites
+from sslyze.plugins.openssl_cipher_suites.cipher_suites import (
+    CipherSuite,
+    retrieve_testable_cipher_suites_per_openssl_version,
+)
 from sslyze.plugins.plugin_base import (
     ScanCommandExtraArgument,
     ScanCommandImplementation,
@@ -77,6 +80,19 @@ class _Tlsv13CliConnector(_CipherSuitesCliConnector):
     _title_in_output = "TLS 1.3 Cipher Suites"
 
 
+# Keep the client hello small enough for servers and network devices that cannot handle large ones
+# https://support.f5.com/csp/article/K14758
+_MAX_BATCH_SIZE = 40
+
+
+def _get_batches_of_cipher_suites_to_test(tls_version: TlsVersionEnum) -> list[list[CipherSuite]]:
+    all_batches = []
+    # Cipher suites can only be offered together if they are supported by the same version of OpenSSL
+    for cipher_suites in retrieve_testable_cipher_suites_per_openssl_version(tls_version).values():
+        all_batches.extend(split_into_batches(cipher_suites, _MAX_BATCH_SIZE))
+    return all_batches
+
+
 class _CipherSuitesScanImplementation(ScanCommandImplementation[CipherSuitesScanResult, None]):
     # The SSL version corresponding to the scan command
     _tls_version: ClassVar[TlsVersionEnum]
@@ -88,14 +104,15 @@ class _CipherSuitesScanImplementation(ScanCommandImplementation[CipherSuitesScan
         if extra_arguments:
             raise ScanCommandWrongUsageError("This plugin does not take extra arguments")
 
-        # Run one job per cipher suite to test for
-        all_cipher_suites_to_test = retrieve_all_testable_cipher_suites(cls._tls_version)
+        # Run one job per batch of cipher suites to test for; we test them in batches (instead of one by one) to reduce
+        #  the number of handshakes ie. connections needed to test all cipher suites.
+        # See also https://github.com/nabla-c0d3/sslyze/issues/718
         scan_jobs = [
             ScanJob(
-                function_to_call=connect_with_cipher_suite,
-                function_arguments=[server_info, cls._tls_version, cipher_suite],
+                function_to_call=find_cipher_suites_accepted_by_server,
+                function_arguments=[server_info, cls._tls_version, batch],
             )
-            for cipher_suite in all_cipher_suites_to_test
+            for batch in _get_batches_of_cipher_suites_to_test(cls._tls_version)
         ]
         return scan_jobs
 
@@ -103,27 +120,20 @@ class _CipherSuitesScanImplementation(ScanCommandImplementation[CipherSuitesScan
     def result_for_completed_scan_jobs(
         cls, server_info: ServerConnectivityInfo, scan_job_results: list[ScanJobResult]
     ) -> CipherSuitesScanResult:
-        expected_scan_jobs_count = len(retrieve_all_testable_cipher_suites(cls._tls_version))
+        expected_scan_jobs_count = len(_get_batches_of_cipher_suites_to_test(cls._tls_version))
         if len(scan_job_results) != expected_scan_jobs_count:
             raise RuntimeError(f"Unexpected number of scan jobs received: {scan_job_results}")
 
         accepted_cipher_suites = []
         rejected_cipher_suites = []
         for completed_job in scan_job_results:
-            try:
-                cipher_suite_result = completed_job.get_result()
-            except NoCiphersAvailableBugInSSlyze:
-                # Happens when we passed a cipher suite and a TLS version that are not supported together by OpenSSL
-                # Swallowing this exception makes it easier as we can just always use the ALL:COMPLEMENTOFALL OpenSSL
-                # cipher string instead of having to figure out exactly which cipher suites are supported by which
-                # versions
-                continue
-            if isinstance(cipher_suite_result, CipherSuiteAcceptedByServer):
-                accepted_cipher_suites.append(cipher_suite_result)
-            elif isinstance(cipher_suite_result, CipherSuiteRejectedByServer):
-                rejected_cipher_suites.append(cipher_suite_result)
-            else:
-                raise TypeError("Should never happen")
+            for cipher_suite_result in completed_job.get_result():
+                if isinstance(cipher_suite_result, CipherSuiteAcceptedByServer):
+                    accepted_cipher_suites.append(cipher_suite_result)
+                elif isinstance(cipher_suite_result, CipherSuiteRejectedByServer):
+                    rejected_cipher_suites.append(cipher_suite_result)
+                else:
+                    raise TypeError("Should never happen")
 
         # Sort all the lists
         accepted_cipher_suites.sort(key=attrgetter("cipher_suite.name"), reverse=True)

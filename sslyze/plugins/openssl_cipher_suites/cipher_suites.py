@@ -25,20 +25,23 @@ class CipherSuite:
     supported_by_openssl_version: OpenSslVersionEnum = field(compare=False)
 
 
-def retrieve_all_testable_cipher_suites(tls_version: TlsVersionEnum) -> frozenset[CipherSuite]:
-    all_cipher_suites = set()
+def retrieve_testable_cipher_suites_per_openssl_version(
+    tls_version: TlsVersionEnum,
+) -> dict[OpenSslVersionEnum, list[CipherSuite]]:
+    """Retrieve the cipher suites to test, grouped by the version of OpenSSL to use for testing them."""
+    cipher_suites_per_openssl_version = {}
     for openssl_version, rfc_to_openssl_names in TESTABLE_CIPHER_SUITES[tls_version].items():
-        for rfc_name, openssl_name in rfc_to_openssl_names.items():
-            all_cipher_suites.add(
-                CipherSuite(
-                    name=rfc_name,
-                    openssl_name=openssl_name,
-                    is_anonymous="anon" in rfc_name,
-                    key_size=RFC_NAME_TO_KEY_SIZE_MAPPING[rfc_name],
-                    supported_by_openssl_version=openssl_version,
-                )
+        cipher_suites_per_openssl_version[openssl_version] = [
+            CipherSuite(
+                name=rfc_name,
+                openssl_name=openssl_name,
+                is_anonymous="anon" in rfc_name,
+                key_size=RFC_NAME_TO_KEY_SIZE_MAPPING[rfc_name],
+                supported_by_openssl_version=openssl_version,
             )
-    return frozenset(all_cipher_suites)
+            for rfc_name, openssl_name in rfc_to_openssl_names.items()
+        ]
+    return cipher_suites_per_openssl_version
 
 
 def get_rfc_name(tls_version: TlsVersionEnum, openssl_name: str) -> str:

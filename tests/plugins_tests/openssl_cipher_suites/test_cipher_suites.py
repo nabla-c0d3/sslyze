@@ -1,6 +1,6 @@
 import pytest
 
-from sslyze.plugins.openssl_cipher_suites.cipher_suites import retrieve_all_testable_cipher_suites
+from sslyze.plugins.openssl_cipher_suites.cipher_suites import retrieve_testable_cipher_suites_per_openssl_version
 from sslyze.server_connectivity import TlsVersionEnum
 
 
@@ -17,7 +17,11 @@ class TestTestableCipherSuites:
         ],
     )
     def test_testable_cipher_suites(self, tls_version, expected_cipher_suites_count):
-        all_cipher_suites = retrieve_all_testable_cipher_suites(tls_version)
+        cipher_suites_per_openssl_version = retrieve_testable_cipher_suites_per_openssl_version(tls_version)
+        all_cipher_suites = []
+        for cipher_suites in cipher_suites_per_openssl_version.values():
+            all_cipher_suites.extend(cipher_suites)
+        assert len({suite.name for suite in all_cipher_suites}) == len(all_cipher_suites)
         assert expected_cipher_suites_count == len(all_cipher_suites)
         for cipher_suite in all_cipher_suites:
             assert cipher_suite.name

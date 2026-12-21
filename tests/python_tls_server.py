@@ -29,6 +29,7 @@ class PythonTlsServer:
         minimum_tls_version: ssl.TLSVersion | None = None,
         should_close_after_handshake: bool = False,
         should_allow_insecure_algorithms: bool = False,
+        cipher_string: str | None = None,
     ) -> None:
         self.hostname = "localhost"
         self.ip_address = "127.0.0.1"
@@ -36,11 +37,23 @@ class PythonTlsServer:
 
         self._should_close_after_handshake = should_close_after_handshake
         self._ssl_context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+
+        if cipher_string:
+            # The cipher string does not apply to TLS 1.3 cipher suites
+            if maximum_tls_version and maximum_tls_version > ssl.TLSVersion.TLSv1_2:
+                raise ValueError("cipher_string requires maximum_tls_version to be TLS 1.2 or below")
+        else:
+            cipher_string = "DEFAULT"
+
         if should_allow_insecure_algorithms or (maximum_tls_version and maximum_tls_version < ssl.TLSVersion.TLSv1_2):
             # OpenSSL 3's default security level rejects TLS 1.0, TLS 1.1 and SHA1-signed certificates; lower it so these
             # can be used. This must be done before loading the certificate
-            self._ssl_context.set_ciphers("DEFAULT:@SECLEVEL=0")
+            cipher_string += ":@SECLEVEL=0"
+
+        self._ssl_context.set_ciphers(cipher_string)
+
         self._ssl_context.load_cert_chain(server_certificate_path, server_key_path)
+
         if maximum_tls_version:
             self._ssl_context.maximum_version = maximum_tls_version
         if minimum_tls_version:

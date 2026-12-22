@@ -1,12 +1,15 @@
 from dataclasses import dataclass
 
 from nassl.base_ssl_client import ClientCertificateRequested
-from nassl.ephemeral_key_info import EcDhEphemeralKeyInfo, OpenSslGroupNameEnum, OpenSslGroupTypeEnum
+from nassl.ephemeral_key_info import OpenSslGroupNameEnum, OpenSslGroupTypeEnum
 from nassl.errors import OpenSSLError
 from nassl.openssl_4_0_0.ssl_client import SslClient_OpenSSL_4_0_0
 from nassl.tls_version_enum import TlsVersionEnum
 
-from sslyze.connection_helpers.tls_connection import OpenSslVersionEnum
+from sslyze.connection_helpers.tls_connection import (
+    NO_SHARED_CIPHER_SUITE_OR_TLS_VERSION_TLS_ERRORS,
+    OpenSslVersionEnum,
+)
 from sslyze.errors import ServerRejectedTlsHandshake, ServerTlsConfigurationNotSupported, TlsHandshakeTimedOut
 from sslyze.json.pydantic_utils import BaseModelWithOrmModeAndForbid
 from sslyze.json.scan_attempt_json import ScanCommandAttemptAsJson
@@ -229,61 +232,59 @@ class SupportedGroupsImplementation(ScanCommandImplementation[SupportedGroupsSca
             # Nothing to test: the server does not support any usable TLS version
             return []
 
-        # Figure out the list of groups and corresponding TLS versions to test for
-        all_groups_and_tls_versions_to_test: list[tuple[OpenSslGroupNameEnum, TlsVersionEnum]]
+        # Figure out the groups and corresponding TLS versions to test for
+        groups_to_test_per_tls_version: dict[TlsVersionEnum, set[OpenSslGroupNameEnum]]
         if highest_tls_version_supported.value < TlsVersionEnum.TLS_1_3.value:
             # The server does not support TLS 1.3
             # So some TLS 1.3-only groups (like PQ/hybrid groups) cannot be tested
             # Test all TLS 1.0-1.2 groups
-            all_tls_1_2_groups = OpenSslGroupNameEnum.get_supported_by_tls_version(highest_tls_version_supported)
-            all_groups_and_tls_versions_to_test = [(grp, highest_tls_version_supported) for grp in all_tls_1_2_groups]
+            groups_to_test_per_tls_version = {
+                highest_tls_version_supported: OpenSslGroupNameEnum.get_supported_by_tls_version(
+                    highest_tls_version_supported
+                )
+            }
 
         else:
             # The server does support TLS 1.3 : we test as many groups as possible on TLS 1.3, and the rest on TLS 1.2
             #  (so we assume the server supports TLS 1.2 as well)
             all_tls_1_3_groups = OpenSslGroupNameEnum.get_supported_by_tls_version(TlsVersionEnum.TLS_1_3)
             all_tls_1_2_groups = OpenSslGroupNameEnum.get_supported_by_tls_version(TlsVersionEnum.TLS_1_2)
-            all_tls_1_2_groups_to_test = all_tls_1_2_groups - all_tls_1_3_groups
-
-            all_groups_and_tls_versions_to_test = []
-            all_groups_and_tls_versions_to_test.extend(
-                [(group, TlsVersionEnum.TLS_1_3) for group in all_tls_1_3_groups]
-            )
-            all_groups_and_tls_versions_to_test.extend(
-                [(group, TlsVersionEnum.TLS_1_2) for group in all_tls_1_2_groups_to_test]
-            )
-
-        # Queue all the scan jobs
-        all_scan_jobs = []
+            groups_to_test_per_tls_version = {
+                TlsVersionEnum.TLS_1_3: all_tls_1_3_groups,
+                TlsVersionEnum.TLS_1_2: all_tls_1_2_groups - all_tls_1_3_groups,
+            }
 
         # Don't scan for EC groups if not ECDH cipher suites are supported
         is_ec_supported = server_info.tls_probing_result.supports_ecdh_key_exchange
 
-        for group, tls_version in all_groups_and_tls_versions_to_test:
-            if group.get_type() == OpenSslGroupTypeEnum.ELLIPTIC_CURVE:
-                if is_ec_supported:
-                    all_scan_jobs.append(
-                        ScanJob(
-                            # The logic for EC groups is slightly different
-                            function_to_call=_test_ec_group,
-                            function_arguments=[server_info, tls_version, group],
-                        )
-                    )
-            else:
-                all_scan_jobs.append(
-                    ScanJob(
-                        function_to_call=_test_pq_or_ffdh_group,
-                        function_arguments=[server_info, tls_version, group],
-                    )
-                )
+        # Split the groups into batches that can be offered together
+        all_batches: list[tuple[TlsVersionEnum, list[OpenSslGroupNameEnum]]] = []
+        for tls_version, groups in groups_to_test_per_tls_version.items():
+            # EC groups are tested with ECDH cipher suites, so they are tested in a separate batch
+            ec_groups = sorted(group for group in groups if group.get_type() == OpenSslGroupTypeEnum.ELLIPTIC_CURVE)
+            if is_ec_supported:
+                all_batches.append((tls_version, ec_groups))
 
-        return all_scan_jobs
+            other_groups = sorted(group for group in groups if group.get_type() != OpenSslGroupTypeEnum.ELLIPTIC_CURVE)
+            all_batches.append((tls_version, other_groups))
+
+        # Run one job per batch of groups to test for; we test them in batches (instead of one by one) to reduce the
+        #  number of connections needed. See also https://github.com/nabla-c0d3/sslyze/issues/718
+        return [
+            ScanJob(
+                function_to_call=_find_groups_accepted_by_server, function_arguments=[server_info, tls_version, batch]
+            )
+            for tls_version, batch in all_batches
+            if batch
+        ]
 
     @classmethod
     def result_for_completed_scan_jobs(
         cls, server_info: ServerConnectivityInfo, scan_job_results: list[ScanJobResult]
     ) -> SupportedGroupsScanResult:
-        all_group_results: list[_SupportedGroupResult] = [job.get_result() for job in scan_job_results]
+        all_group_results: list[_SupportedGroupResult] = []
+        for job in scan_job_results:
+            all_group_results.extend(job.get_result())
         all_ec_grp_results = [r for r in all_group_results if r.group.get_type() == OpenSslGroupTypeEnum.ELLIPTIC_CURVE]
         all_ffdh_grp_results = [
             r for r in all_group_results if r.group.get_type() == OpenSslGroupTypeEnum.FINITE_FIELD_DH
@@ -330,14 +331,71 @@ class SupportedGroupsImplementation(ScanCommandImplementation[SupportedGroupsSca
 
 @dataclass(frozen=True)
 class _SupportedGroupResult:
-    tls_version: TlsVersionEnum
     group: OpenSslGroupNameEnum
     was_accepted_by_server: bool
 
 
-def _test_pq_or_ffdh_group(
-    server_info: ServerConnectivityInfo, tls_version: TlsVersionEnum, group: OpenSslGroupNameEnum
-) -> _SupportedGroupResult:
+def _find_groups_accepted_by_server(
+    server_info: ServerConnectivityInfo, tls_version: TlsVersionEnum, groups: list[OpenSslGroupNameEnum]
+) -> list[_SupportedGroupResult]:
+    """Test multiple groups, which must all be EC groups or all be non-EC groups, using as few connections as possible.
+
+    All the groups are offered at once, then the one picked by the server is removed, and so on until the server does
+    not pick any of the remaining ones. Connections are opened one at a time.
+    See also https://github.com/nabla-c0d3/sslyze/issues/718.
+    """
+    try:
+        picked_group = _connect_with_groups(server_info, tls_version, groups)
+
+    except _NoGroupPicked:
+        return [_SupportedGroupResult(group=group, was_accepted_by_server=False) for group in groups]
+
+    except _InconclusiveHandshake:
+        if len(groups) == 1:
+            # The server did not pick the group
+            return [_SupportedGroupResult(group=groups[0], was_accepted_by_server=False)]
+
+        # Test the groups one by one
+        individual_results = []
+        for group in groups:
+            individual_results.extend(_find_groups_accepted_by_server(server_info, tls_version, [group]))
+        return individual_results
+
+    # If we get here, the server picked one of the groups
+    all_results = [_SupportedGroupResult(group=picked_group, was_accepted_by_server=True)]
+
+    # Test the remaining groups, if any
+    remaining_groups = [group for group in groups if group != picked_group]
+    if remaining_groups:
+        remaining_groups_results = _find_groups_accepted_by_server(server_info, tls_version, remaining_groups)
+        all_results.extend(remaining_groups_results)
+
+    return all_results
+
+
+class _NoGroupPicked(Exception):
+    """Raised when the server did not pick any of the groups that were offered."""
+
+
+class _InconclusiveHandshake(Exception):
+    """Raised when the handshake failed for a reason that may not be related to the groups that were offered."""
+
+
+# Errors that can be triggered by some servers when they don't support the curves offered by the client
+_UNSUPPORTED_CURVE_OPENSSL_ERRORS = [
+    # https://github.com/nabla-c0d3/sslyze/issues/466
+    "ossl_statem_client_read_transition:unexpected message",
+    # https://github.com/nabla-c0d3/sslyze/issues/490
+    "sslv3 alert unexpected message",
+    # https://github.com/nabla-c0d3/sslyze/issues/490 and https://github.com/nabla-c0d3/sslyze/issues/579
+    "wrong curve",
+]
+
+
+def _connect_with_groups(
+    server_info: ServerConnectivityInfo, tls_version: TlsVersionEnum, groups: list[OpenSslGroupNameEnum]
+) -> OpenSslGroupNameEnum:
+    """Offer all the groups to the server and return the one it picked."""
     ssl_connection = server_info.get_preconfigured_tls_connection(
         override_tls_version=tls_version,
         # Only the 4.0.0 client has support for the PQ groups
@@ -345,100 +403,48 @@ def _test_pq_or_ffdh_group(
     )
     assert isinstance(ssl_connection.ssl_client, SslClient_OpenSSL_4_0_0), "Should never happen"
 
-    ssl_connection.ssl_client.set_groups_list([group])
+    if groups[0].get_type() == OpenSslGroupTypeEnum.ELLIPTIC_CURVE:
+        # Only offer ECDH cipher suites, so that the server has to use one of the EC groups
+        enable_ecdh_cipher_suites(tls_version, ssl_connection.ssl_client)
+    ssl_connection.ssl_client.set_groups_list(groups)
 
-    negotiated_group: str | None = None
     try:
         ssl_connection.connect()
-        negotiated_group = _get_negotiated_group(ssl_connection.ssl_client)
 
     except ClientCertificateRequested:
-        negotiated_group = _get_negotiated_group(ssl_connection.ssl_client)
-
-    except (ServerRejectedTlsHandshake, TlsHandshakeTimedOut):
-        negotiated_group = None
+        # The server sent its key exchange parameters, if any, before requesting a client certificate
+        pass
 
     except ServerTlsConfigurationNotSupported:
-        # The server sent DH parameters that are too weak for OpenSSL (DH key too small), so it did not use the
-        # requested FFDH group
-        negotiated_group = None
+        # The server sent DH parameters that are too weak for OpenSSL (DH key too small), so it did not use any of the
+        # offered FFDH groups
+        raise _NoGroupPicked()
 
-    finally:
-        ssl_connection.close()
-
-    if negotiated_group:
-        assert negotiated_group == group, f"Should never happen: group should be {group} but got {negotiated_group}"
-
-    return _SupportedGroupResult(
-        tls_version=tls_version, group=group, was_accepted_by_server=negotiated_group is not None
-    )
-
-
-def _get_negotiated_group(ssl_client: SslClient_OpenSSL_4_0_0) -> OpenSslGroupNameEnum | None:
-    try:
-        return ssl_client.get_group_name()
-    except ValueError:
-        # OpenSSL does not return a group when the server picked a key exchange that does not use one (such as RSA),
-        # nor with TLS 1.2 and a DHE key exchange, as it does not map the server's DH parameters to an FFDH group
-        # Hence the server cannot be confirmed to support the group
-        return None
-
-
-def _test_ec_group(
-    server_info: ServerConnectivityInfo, tls_version: TlsVersionEnum, curve_group: OpenSslGroupNameEnum
-) -> _SupportedGroupResult:
-    assert server_info.tls_probing_result.supports_ecdh_key_exchange, "Should never happen"
-
-    ssl_connection = server_info.get_preconfigured_tls_connection(
-        override_tls_version=tls_version, openssl_version=OpenSslVersionEnum.OPENSSL_4_0_0
-    )
-    assert isinstance(ssl_connection.ssl_client, SslClient_OpenSSL_4_0_0), "Should never happen"
-
-    # Set curve to test whether it is supported by the server
-    enable_ecdh_cipher_suites(tls_version, ssl_connection.ssl_client)
-    ssl_connection.ssl_client.set_groups_list([curve_group])
-
-    try:
-        ssl_connection.connect()
-        negotiated_ephemeral_key = ssl_connection.ssl_client.get_ephemeral_key()
-
-    # Error handling here is similar to test_cipher_suite.py
-    except ClientCertificateRequested:
-        negotiated_ephemeral_key = ssl_connection.ssl_client.get_ephemeral_key()
-
-    except (TlsHandshakeTimedOut, ServerRejectedTlsHandshake):
-        negotiated_ephemeral_key = None
+    except (ServerRejectedTlsHandshake, TlsHandshakeTimedOut) as e:
+        if e.error_message in NO_SHARED_CIPHER_SUITE_OR_TLS_VERSION_TLS_ERRORS:
+            raise _NoGroupPicked()
+        # Inconclusive error (network glitch, server that cannot handle a large client hello, etc.)
+        raise _InconclusiveHandshake()
 
     except OpenSSLError as e:
-        # The following errors can be triggered by some servers when they don't support the specific curve enabled
-        # in the client
-        if "ossl_statem_client_read_transition:unexpected message" in e.args[0]:
-            # Related to https://github.com/nabla-c0d3/sslyze/issues/466
-            negotiated_ephemeral_key = None
-        elif "tls_process_ske_ecdhe:wrong curve" in e.args[0] or "sslv3 alert unexpected message" in e.args[0]:
-            # https://github.com/nabla-c0d3/sslyze/issues/490
-            negotiated_ephemeral_key = None
-        elif "wrong curve" in e.args[0]:
-            # https://github.com/nabla-c0d3/sslyze/issues/579
-            negotiated_ephemeral_key = None
+        if any(error in e.args[0] for error in _UNSUPPORTED_CURVE_OPENSSL_ERRORS):
+            raise _InconclusiveHandshake()
         else:
+            # Unknown OpenSSL error -> crash SSLyze
             raise
 
     finally:
         ssl_connection.close()
 
-    if negotiated_ephemeral_key and isinstance(negotiated_ephemeral_key, EcDhEphemeralKeyInfo):
-        # Ensure the negotiated curve is the one we requested
+    # If we get here, the server picked a key exchange -> retrieve the group it used
+    try:
         negotiated_group = ssl_connection.ssl_client.get_group_name()
-        assert negotiated_group == curve_group, (
-            f"Should never happen: group should be {curve_group} but got {negotiated_group}"
-        )
-        was_accepted_by_server = True
-    else:
-        was_accepted_by_server = False
+    except ValueError:
+        # OpenSSL does not return a group when the server picked a key exchange that does not use one (such as RSA),
+        # nor with TLS 1.2 and a DHE key exchange, as it does not map the server's DH parameters to an FFDH group
+        # Hence the server cannot be confirmed to support any of the groups
+        raise _NoGroupPicked()
 
-    return _SupportedGroupResult(
-        tls_version=tls_version,
-        group=curve_group,
-        was_accepted_by_server=was_accepted_by_server,
-    )
+    if negotiated_group not in groups:
+        raise RuntimeError(f"Should never happen: negotiated group {negotiated_group} was not offered")
+    return negotiated_group

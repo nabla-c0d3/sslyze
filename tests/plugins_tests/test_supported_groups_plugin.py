@@ -1,6 +1,8 @@
 from nassl.ephemeral_key_info import OpenSslGroupNameEnum
 
 from sslyze import ServerNetworkLocation
+from sslyze.connection_helpers.tls_connection import SslConnection
+from sslyze.errors import TlsHandshakeTimedOut
 from sslyze.plugins.supported_groups_plugin import (
     SupportedGroupsImplementation,
     SupportedGroupsScanResult,
@@ -127,6 +129,69 @@ class TestSupportedGroupsPluginWithLocalServer:
             result: SupportedGroupsScanResult = SupportedGroupsImplementation.scan_server(server_info)
 
         # And exactly the configured curves were detected as supported, with their OpenSSL 4 group names
+        assert result.supported_elliptic_curve_groups is not None
+        assert {curve.lower() for curve in server_curves} == set(result.supported_elliptic_curve_groups)
+
+    def test_uses_few_connections(self, monkeypatch) -> None:
+        # Given a server that only supports specific elliptic curves
+        server_curves = ["X25519", "X448", "secp384r1", "secp521r1"]
+        with ModernOpenSslServer(groups=":".join(server_curves)) as server:
+            server_location = ServerNetworkLocation(
+                hostname=server.hostname, ip_address=server.ip_address, port=server.port
+            )
+            server_info = check_connectivity_to_server_and_return_info(server_location)
+
+            # And the connections opened by the scan are counted
+            connections_count = 0
+            original_connect = SslConnection.connect
+
+            def connect(ssl_connection: SslConnection, should_retry_connection: bool = True) -> None:
+                nonlocal connections_count
+                connections_count += 1
+                original_connect(ssl_connection, should_retry_connection)
+
+            monkeypatch.setattr(SslConnection, "connect", connect)
+
+            # When scanning for supported groups, it succeeds
+            result: SupportedGroupsScanResult = SupportedGroupsImplementation.scan_server(server_info)
+
+        # And the configured curves were detected as supported
+        assert result.supported_elliptic_curve_groups is not None
+        assert {curve.lower() for curve in server_curves} == set(result.supported_elliptic_curve_groups)
+
+        # And a lot less connections than the number of groups were needed
+        assert connections_count < 10
+
+    def test_inconclusive_error(self, monkeypatch) -> None:
+        # Given a server that only supports specific elliptic curves
+        server_curves = ["X25519", "X448", "secp384r1", "secp521r1"]
+        with ModernOpenSslServer(groups=":".join(server_curves)) as server:
+            server_location = ServerNetworkLocation(
+                hostname=server.hostname, ip_address=server.ip_address, port=server.port
+            )
+            server_info = check_connectivity_to_server_and_return_info(server_location)
+
+            # And the first connection of the scan fails with an inconclusive error
+            connections_count = 0
+            original_connect = SslConnection.connect
+
+            def connect(ssl_connection: SslConnection, should_retry_connection: bool = True) -> None:
+                nonlocal connections_count
+                connections_count += 1
+                if connections_count == 1:
+                    raise TlsHandshakeTimedOut(
+                        server_location=server_location,
+                        network_configuration=server_info.network_configuration,
+                        error_message="Inconclusive error",
+                    )
+                original_connect(ssl_connection, should_retry_connection)
+
+            monkeypatch.setattr(SslConnection, "connect", connect)
+
+            # When scanning for supported groups, it succeeds
+            result: SupportedGroupsScanResult = SupportedGroupsImplementation.scan_server(server_info)
+
+        # And the failed connection did not hide any supported curve
         assert result.supported_elliptic_curve_groups is not None
         assert {curve.lower() for curve in server_curves} == set(result.supported_elliptic_curve_groups)
 

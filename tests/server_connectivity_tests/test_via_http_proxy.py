@@ -1,3 +1,4 @@
+import socket
 import threading
 
 import pytest
@@ -78,6 +79,33 @@ class TestServerConnectivityTesterWithProxy:
                 server_location=server_location,
                 network_configuration=ServerNetworkConfiguration.default_for_server_location(server_location),
             )
+
+    @pytest.mark.parametrize("proxy_response", [b"HTTP/1.1 not-a-status-code\r\n\r\n", b"This is not HTTP/1.1\r\n\r\n"])
+    def test_via_http_proxy_but_proxy_response_is_not_valid(self, proxy_response):
+        # Given an HTTP proxy that returns an invalid response to the CONNECT request
+        with socket.create_server(("127.0.0.1", 0)) as proxy_socket:
+
+            def send_invalid_response():
+                client_socket, _ = proxy_socket.accept()
+                with client_socket:
+                    client_socket.recv(4096)
+                    client_socket.sendall(proxy_response)
+
+            threading.Thread(target=send_invalid_response, daemon=True).start()
+
+            # And a server location configured with this proxy
+            server_location = ServerNetworkLocation(
+                hostname="www.google.com",
+                port=443,
+                http_proxy_settings=HttpProxySettings("127.0.0.1", proxy_socket.getsockname()[1]),
+            )
+
+            # When testing connectivity, it fails with the right error
+            with pytest.raises(HttpProxyRejectedConnection, match="valid HTTP response"):
+                check_connectivity_to_server(
+                    server_location=server_location,
+                    network_configuration=ServerNetworkConfiguration.default_for_server_location(server_location),
+                )
 
     def test_via_http_proxy_but_proxy_rejected_connection(self):
         # Given a server location

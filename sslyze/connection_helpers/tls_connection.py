@@ -1,6 +1,7 @@
 import socket
 import time
 from enum import Enum
+from http.client import HTTPException
 from pathlib import Path
 
 from nassl.base_ssl_client import BaseSslClient, ClientCertificateRequested, OpenSslVerifyEnum, TlsVersionEnum
@@ -9,7 +10,7 @@ from nassl.openssl_1_0_2.ssl_client import SslClient_OpenSSL_1_0_2
 from nassl.openssl_1_1_1.ssl_client import SslClient_OpenSSL_1_1_1
 from nassl.openssl_4_0_0.ssl_client import SslClient_OpenSSL_4_0_0
 
-from sslyze.connection_helpers.http_response_parser import HttpResponseParser
+from sslyze.connection_helpers.http_response_parser import HttpResponseParser, NotAValidHttpResponseError
 from sslyze.connection_helpers.opportunistic_tls_helpers import (
     OpportunisticTlsError,
     _OpportunisticTlsHelper,
@@ -88,6 +89,8 @@ def _open_socket_for_connection_via_http_proxy(
         raise _HttpProxyRejectedConnection("The HTTP proxy rejected the connection")
     except OSError:
         raise _ConnectionToHttpProxyFailed()
+    except (HTTPException, NotAValidHttpResponseError):
+        raise _HttpProxyRejectedConnection("The HTTP proxy did not return a valid HTTP response")
 
     # Check if the proxy was able to connect to the host
     if http_response.status != 200:

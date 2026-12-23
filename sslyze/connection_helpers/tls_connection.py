@@ -71,16 +71,15 @@ def _open_socket_for_connection_via_http_proxy(
         )
 
         # Send a CONNECT request with the host we want to tunnel to
+        # An IPv6 address must be within square brackets
+        hostname = f"[{server_location.hostname}]" if ":" in server_location.hostname else server_location.hostname
+        target = f"{hostname}:{server_location.port}"
+        # The Host header is mandatory with HTTP 1.1; some proxies (such as Apache) reject the request without it
+        connect_request = f"CONNECT {target} HTTP/1.1\r\nHost: {target}\r\n"
         proxy_authorization_header = server_location.http_proxy_settings.proxy_authorization_header
-        if proxy_authorization_header is None:
-            sock.send(f"CONNECT {server_location.hostname}:{server_location.port} HTTP/1.1\r\n\r\n".encode())
-        else:
-            sock.send(
-                (
-                    f"CONNECT {server_location.hostname}:{server_location.port} HTTP/1.1\r\n"
-                    f"Proxy-Authorization: Basic {proxy_authorization_header}\r\n\r\n"
-                ).encode()
-            )
+        if proxy_authorization_header is not None:
+            connect_request += f"Proxy-Authorization: Basic {proxy_authorization_header}\r\n"
+        sock.sendall(f"{connect_request}\r\n".encode())
         http_response = HttpResponseParser.parse_from_socket(sock)
     except TimeoutError:
         raise _ConnectionToHttpProxyTimedOut()

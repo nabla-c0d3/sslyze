@@ -1,3 +1,4 @@
+import socket
 import threading
 
 import pytest
@@ -46,6 +47,51 @@ class TestServerConnectivityTesterWithProxy:
         # And the result can be converted to JSON
         tls_probing_result_as_json = _ServerTlsProbingResultAsJson.model_validate(tls_probing_result)
         assert tls_probing_result_as_json.model_dump_json()
+
+    @pytest.mark.parametrize(
+        "hostname, expected_target", [("www.google.com", "www.google.com:443"), ("2001:db8::1", "[2001:db8::1]:443")]
+    )
+    @pytest.mark.parametrize(
+        "credentials, expected_headers",
+        [((None, None), []), (("user", "pass"), ["Proxy-Authorization: Basic dXNlcjpwYXNz"])],
+    )
+    def test_via_http_proxy_connect_request(self, hostname, expected_target, credentials, expected_headers):
+        # Given an HTTP proxy that records the request it receives, and then rejects it
+        received_requests = []
+
+        def _run_proxy(listening_sock: socket.socket) -> None:
+            sock, _ = listening_sock.accept()
+            with sock:
+                received_requests.append(sock.recv(4096).decode())
+                sock.sendall(b"HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\n\r\n")
+
+        with socket.create_server(("localhost", 0)) as listening_sock:
+            proxy_thread = threading.Thread(target=_run_proxy, args=(listening_sock,), daemon=True)
+            proxy_thread.start()
+
+            # And a server location configured with this proxy
+            server_location = ServerNetworkLocation(
+                hostname=hostname,
+                port=443,
+                http_proxy_settings=HttpProxySettings("localhost", listening_sock.getsockname()[1], *credentials),
+            )
+
+            # When testing connectivity, the connection gets rejected by the proxy
+            with pytest.raises(HttpProxyRejectedConnection):
+                check_connectivity_to_server(
+                    server_location=server_location,
+                    network_configuration=ServerNetworkConfiguration.default_for_server_location(server_location),
+                )
+            proxy_thread.join(timeout=5)
+
+        # And the proxy received a valid CONNECT request
+        assert received_requests[0].split("\r\n") == [
+            f"CONNECT {expected_target} HTTP/1.1",
+            f"Host: {expected_target}",
+            *expected_headers,
+            "",
+            "",
+        ]
 
     def test_via_http_proxy_but_proxy_dns_error(self):
         # Given a server location

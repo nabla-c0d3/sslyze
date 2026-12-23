@@ -1,4 +1,5 @@
 from dataclasses import dataclass
+from email.message import Message
 from http.client import HTTPResponse
 
 import pytest
@@ -136,9 +137,12 @@ class _MockHttpResponse(HTTPResponse):
     _headers: dict[str, str]
     fp: None = None  # type: ignore
 
-    def getheader(self, name: str, default=None):
-        """Replicate HTTPResponse's API."""
-        return self._headers[name]
+    @property
+    def headers(self) -> Message:  # type: ignore
+        message = Message()
+        for name, value in self._headers.items():
+            message[name] = value
+        return message
 
 
 class TestHttpRedirection:
@@ -157,64 +161,54 @@ class TestHttpRedirection:
         # No new location is returned
         assert next_location_path is None
 
-    def test_redirection_relative_url(self) -> None:
-        # Given an HTTP response with a redirection to a relative URL
-        http_response = _MockHttpResponse(
-            status=302,
-            _headers={"Location": "/newpath"},
-        )
+    @pytest.mark.parametrize(
+        "location, expected_path",
+        [
+            ("/newpath", "/newpath"),
+            ("https://lol.com/newpath", "/newpath"),
+            # Resolved against the current path
+            ("page", "/dir/page"),
+            # Case-insensitive hostname, fragment dropped
+            ("https://LOL.com/page#section", "/page"),
+            # Characters not allowed in a request get percent-encoded
+            ("/some page", "/some%20page"),
+        ],
+    )
+    def test_redirection_same_server(self, location: str, expected_path: str) -> None:
+        # Given an HTTP response with a redirection to the same server
+        http_response = _MockHttpResponse(status=302, _headers={"Location": location})
 
         # When it gets parsed
         next_location_path = _detect_http_redirection(
-            http_response=http_response, server_host_name="lol.com", server_port=443
+            http_response=http_response, server_host_name="Lol.com", server_port=443, current_path="/dir/index?a=1"
         )
 
         # The new location is returned
-        assert next_location_path == "/newpath"
+        assert next_location_path == expected_path
 
-    def test_redirection_absolute_url_same_server(self) -> None:
-        # Given an HTTP response with a redirection to an absolute URL that points to the same server
-        http_response = _MockHttpResponse(
-            status=302,
-            _headers={"Location": "https://lol.com/newpath"},
-        )
+    @pytest.mark.parametrize(
+        "location",
+        [
+            # Different hostname
+            "https://otherdomain.com/newpath",
+            # Different port
+            "https://lol.com:444/newpath",
+            # Not an HTTPS URL
+            "http://lol.com/",
+            # Invalid URL
+            "https://lol.com:port/",
+        ],
+    )
+    def test_redirection_cannot_be_followed(self, location: str) -> None:
+        # Given an HTTP response with a redirection to another server, or to an invalid URL
+        http_response = _MockHttpResponse(status=302, _headers={"Location": location})
 
-        # When it gets parsed
+        # When it gets parsed, it does not crash
         next_location_path = _detect_http_redirection(
             http_response=http_response, server_host_name="lol.com", server_port=443
         )
 
-        # The new location is returned
-        assert next_location_path == "/newpath"
-
-    def test_redirection_absolute_url_different_hostname(self) -> None:
-        # Given an HTTP response with a redirection to an absolute URL that points to a different hostname
-        http_response = _MockHttpResponse(
-            status=302,
-            _headers={"Location": "https://otherdomain.com/newpath"},
-        )
-
-        # When it gets parsed
-        next_location_path = _detect_http_redirection(
-            http_response=http_response, server_host_name="lol.com", server_port=443
-        )
-
-        # No new location is returned
-        assert next_location_path is None
-
-    def test_redirection_absolute_url_different_port(self) -> None:
-        # Given an HTTP response with a redirection to an absolute URL that points to a different port
-        http_response = _MockHttpResponse(
-            status=302,
-            _headers={"Location": "https://lol.com:444/newpath"},
-        )
-
-        # When it gets parsed
-        next_location_path = _detect_http_redirection(
-            http_response=http_response, server_host_name="lol.com", server_port=443
-        )
-
-        # No new location is returned
+        # And no new location is returned
         assert next_location_path is None
 
 

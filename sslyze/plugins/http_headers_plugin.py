@@ -1,9 +1,10 @@
 import logging
+import string
 from dataclasses import asdict, dataclass
 from http.client import HTTPResponse
 from traceback import TracebackException
 from typing import Any
-from urllib.parse import urlsplit
+from urllib.parse import quote, urljoin, urlsplit
 
 from nassl.errors import SslError
 from pydantic import BaseModel, model_validator
@@ -219,6 +220,7 @@ def _retrieve_and_analyze_http_response(server_info: ServerConnectivityInfo) -> 
             http_response=http_response,
             server_host_name=server_info.network_configuration.tls_server_name_indication,
             server_port=server_info.server_location.port,
+            current_path=next_location_path,
         )
         redirections_count += 1
 
@@ -247,43 +249,29 @@ def _retrieve_and_analyze_http_response(server_info: ServerConnectivityInfo) -> 
         )
 
 
-def _detect_http_redirection(http_response: HTTPResponse, server_host_name: str, server_port: int) -> str | None:
+def _detect_http_redirection(
+    http_response: HTTPResponse, server_host_name: str, server_port: int, current_path: str = "/"
+) -> str | None:
     """If the HTTP response contains a redirection to the same server, return the path to the new location."""
-    next_location_path = None
-    if 300 <= http_response.status < 400:
-        location_header = _extract_first_header_value(http_response, "Location")
-        if location_header:
-            parsed_location = urlsplit(location_header)
-            is_relative_url = not parsed_location.hostname
-            if is_relative_url:
-                # Yes, to a relative URL; follow the redirection
-                next_location_path = location_header
-            else:
-                is_absolute_url_to_same_hostname = parsed_location.hostname == server_host_name
-                absolute_url_port = 443 if parsed_location.port is None else parsed_location.port
-                is_absolute_url_to_same_port = absolute_url_port == server_port
-                if is_absolute_url_to_same_hostname and is_absolute_url_to_same_port:
-                    # Yes, to an absolute URL to the same server; follow the redirection
-                    next_location_path = f"{parsed_location.path}"
-                    if parsed_location.query:
-                        next_location_path += f"?{parsed_location.query}"
-
-    return next_location_path
-
-
-def _extract_first_header_value(response: HTTPResponse, header_name: str) -> str | None:
-    raw_header = response.getheader(header_name, None)
-    if not raw_header:
+    # Same logic as urllib.request.HTTPRedirectHandler.http_error_302(); headers.get() returns the first value
+    location = http_response.headers.get("Location") if 300 <= http_response.status < 400 else None
+    if not location:
         return None
-
-    # Handle headers defined multiple times by picking the first value
-    if "," in raw_header:
-        raw_header = raw_header.split(",")[0]
-    return raw_header
+    location = quote(location, encoding="iso-8859-1", safe=string.punctuation)
+    try:
+        next_url = urlsplit(urljoin(f"https://{server_host_name}:{server_port}{current_path}", location))
+        next_port = next_url.port or 443
+    except ValueError:
+        _logger.warning(f"Received an HTTP redirection to an invalid URL: {location!r}")
+        return None
+    if next_url.scheme != "https" or next_url.hostname != server_host_name.lower() or next_port != server_port:
+        return None
+    path = next_url.path or "/"
+    return f"{path}?{next_url.query}" if next_url.query else path
 
 
 def _parse_hsts_header_from_http_response(response: HTTPResponse) -> StrictTransportSecurityHeader | None:
-    raw_hsts_header = _extract_first_header_value(response, "strict-transport-security")
+    raw_hsts_header = response.headers.get("strict-transport-security")
     if not raw_hsts_header:
         return None
 

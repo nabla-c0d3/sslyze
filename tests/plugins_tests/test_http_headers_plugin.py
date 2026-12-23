@@ -217,6 +217,59 @@ class TestHttpRedirection:
         # No new location is returned
         assert next_location_path is None
 
+    @pytest.mark.parametrize(
+        "location, expected_path",
+        [
+            # Relative URLs are resolved against the current URL
+            ("page", "/dir/page"),
+            ("../page", "/page"),
+            ("?b=2", "/dir/index?b=2"),
+            ("#section", "/dir/index?a=1"),
+            ("///page", "/page"),
+            # The fragment must not be sent to the server
+            ("/page#section", "/page"),
+            ("https://lol.com/page#section", "/page"),
+            # The path is optional in an absolute URL
+            ("https://lol.com", "/"),
+            ("https://lol.com?b=2", "/?b=2"),
+            # Hostnames are case-insensitive
+            ("https://LOL.com/page", "/page"),
+            # Commas are allowed in URLs
+            ("/page,1?b=2,3", "/page,1?b=2,3"),
+            # The header was sent twice
+            ("/page1, /page2", "/page1"),
+            # Characters that are not allowed in a URL get encoded, without encoding the "%" characters again
+            ("/some page%20", "/some%20page%20"),
+            ("/caf\u00e9".encode().decode("latin-1"), "/caf%C3%A9"),
+        ],
+    )
+    def test_redirection_same_server(self, location: str, expected_path: str) -> None:
+        # Given an HTTP response with a redirection to the same server
+        http_response = _MockHttpResponse(status=302, _headers={"Location": location})
+
+        # When it gets parsed
+        next_location_path = _detect_http_redirection(
+            http_response=http_response, server_host_name="Lol.com", server_port=443, current_path="/dir/index?a=1"
+        )
+
+        # The right location is returned
+        assert next_location_path == expected_path
+
+    @pytest.mark.parametrize(
+        "location", ["https://lol.com:port/", "https://lol.com:99999/", "https://[::1/", "mailto:lol@lol.com"]
+    )
+    def test_redirection_cannot_be_followed(self, location: str) -> None:
+        # Given an HTTP response with a redirection to an invalid URL, or a URL that does not point to an HTTP server
+        http_response = _MockHttpResponse(status=302, _headers={"Location": location})
+
+        # When it gets parsed, it does not crash
+        next_location_path = _detect_http_redirection(
+            http_response=http_response, server_host_name="lol.com", server_port=443
+        )
+
+        # And no new location is returned
+        assert next_location_path is None
+
 
 class TestHstsHeaderParsing:
     def test_lowercase_directives(self) -> None:

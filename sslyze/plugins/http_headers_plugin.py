@@ -1,9 +1,10 @@
 import logging
+import string
 from dataclasses import asdict, dataclass
 from http.client import HTTPResponse
 from traceback import TracebackException
 from typing import Any
-from urllib.parse import urlsplit
+from urllib.parse import quote, urljoin, urlsplit
 
 from nassl.errors import SslError
 from pydantic import BaseModel, model_validator
@@ -219,6 +220,7 @@ def _retrieve_and_analyze_http_response(server_info: ServerConnectivityInfo) -> 
             http_response=http_response,
             server_host_name=server_info.network_configuration.tls_server_name_indication,
             server_port=server_info.server_location.port,
+            current_path=next_location_path,
         )
         redirections_count += 1
 
@@ -247,28 +249,49 @@ def _retrieve_and_analyze_http_response(server_info: ServerConnectivityInfo) -> 
         )
 
 
-def _detect_http_redirection(http_response: HTTPResponse, server_host_name: str, server_port: int) -> str | None:
+def _detect_http_redirection(
+    http_response: HTTPResponse, server_host_name: str, server_port: int, current_path: str = "/"
+) -> str | None:
     """If the HTTP response contains a redirection to the same server, return the path to the new location."""
-    next_location_path = None
-    if 300 <= http_response.status < 400:
-        location_header = _extract_first_header_value(http_response, "Location")
-        if location_header:
-            parsed_location = urlsplit(location_header)
-            is_relative_url = not parsed_location.hostname
-            if is_relative_url:
-                # Yes, to a relative URL; follow the redirection
-                next_location_path = location_header
-            else:
-                is_absolute_url_to_same_hostname = parsed_location.hostname == server_host_name
-                absolute_url_port = 443 if parsed_location.port is None else parsed_location.port
-                is_absolute_url_to_same_port = absolute_url_port == server_port
-                if is_absolute_url_to_same_hostname and is_absolute_url_to_same_port:
-                    # Yes, to an absolute URL to the same server; follow the redirection
-                    next_location_path = f"{parsed_location.path}"
-                    if parsed_location.query:
-                        next_location_path += f"?{parsed_location.query}"
+    if not 300 <= http_response.status < 400:
+        return None
 
-    return next_location_path
+    location_header = http_response.getheader("Location", None)
+    if not location_header:
+        return None
+    # HTTPResponse uses ", " to join headers defined multiple times: pick the first value. Do not split on "," as it is
+    # a valid character in a URL
+    location = location_header.split(", ")[0]
+
+    try:
+        parsed_location = urlsplit(location)
+        location_port = parsed_location.port
+    except ValueError:
+        _logger.warning(f"Received an HTTP redirection to an invalid URL: {location!r}")
+        return None
+
+    if parsed_location.hostname:
+        is_absolute_url_to_same_hostname = parsed_location.hostname == server_host_name.lower()
+        absolute_url_port = 443 if location_port is None else location_port
+        if not is_absolute_url_to_same_hostname or absolute_url_port != server_port:
+            return None
+        next_location_path = parsed_location.path or "/"
+    elif parsed_location.scheme:
+        # Not a relative URL nor a URL to a server, such as "mailto:"
+        return None
+    else:
+        # A relative URL has to be resolved against the current URL
+        # https://www.rfc-editor.org/rfc/rfc9110.html#section-10.2.2
+        # The hostname does not matter here; it ensures that a path starting with "//" is not parsed as a hostname
+        parsed_location = urlsplit(urljoin(f"https://server{current_path}", location))
+        next_location_path = parsed_location.path or "/"
+
+    if parsed_location.query:
+        next_location_path += f"?{parsed_location.query}"
+
+    # Percent-encode the characters that cannot be sent in an HTTP request, such as spaces or non-ASCII characters
+    # The headers were decoded as latin-1 by HTTPResponse, so this returns the bytes that were sent by the server
+    return quote(next_location_path, safe=string.punctuation, encoding="latin-1")
 
 
 def _extract_first_header_value(response: HTTPResponse, header_name: str) -> str | None:

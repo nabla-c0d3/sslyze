@@ -2,6 +2,9 @@ from dataclasses import dataclass
 from hashlib import sha256
 from typing import cast
 
+from cryptography.exceptions import UnsupportedAlgorithm
+from cryptography.hazmat.primitives.asymmetric.types import CertificatePublicKeyTypes
+from cryptography.hazmat.primitives.hashes import HashAlgorithm
 from cryptography.hazmat.primitives.serialization import Encoding, PublicFormat
 from cryptography.x509 import (
     Certificate,
@@ -13,6 +16,7 @@ from cryptography.x509 import (
     Name,
     NameOID,
     SubjectAlternativeName,
+    UnsupportedGeneralNameType,
 )
 
 
@@ -33,6 +37,9 @@ def parse_subject_alternative_name_extension(certificate: Certificate) -> Subjec
         # Not sure how browsers behave in this case but having a duplicate extension makes the certificate invalid
         # so we just return no SANs (likely to make hostname validation fail, which is fine)
         return SubjectAlternativeNameExtension(dns_names=[], ip_addresses=[])
+    except (ValueError, UnsupportedGeneralNameType):
+        # Cryptography could not parse one of the certificate's extensions; the certificate is invalid here too
+        return SubjectAlternativeNameExtension(dns_names=[], ip_addresses=[])
 
     dns_names = []
     ip_addresses = []
@@ -49,6 +56,22 @@ def parse_subject_alternative_name_extension(certificate: Certificate) -> Subjec
 
 def get_common_names(name_field: Name) -> list[str]:
     return [cn.value for cn in name_field.get_attributes_for_oid(NameOID.COMMON_NAME)]  # type: ignore
+
+
+def get_public_key(certificate: Certificate) -> CertificatePublicKeyTypes | None:
+    """Return None if cryptography does not support the public key (unknown algorithm or curve) or could not parse it."""
+    try:
+        return certificate.public_key()
+    except (UnsupportedAlgorithm, ValueError):
+        return None
+
+
+def get_signature_hash_algorithm(certificate: Certificate) -> HashAlgorithm | None:
+    """Return None if cryptography does not support the signature's algorithm, or if it does not use a separate hash."""
+    try:
+        return certificate.signature_hash_algorithm
+    except (UnsupportedAlgorithm, ValueError):
+        return None
 
 
 def get_public_key_sha256(certificate: Certificate) -> bytes:

@@ -3,7 +3,7 @@ from base64 import b64encode
 from dataclasses import dataclass
 from enum import Enum
 from pathlib import Path
-from urllib.parse import quote, urlparse
+from urllib.parse import unquote, urlparse
 
 from nassl.base_ssl_client import OpenSslFileTypeEnum
 from nassl.openssl_1_1_1.ssl_client import SslClient_OpenSSL_1_1_1
@@ -34,16 +34,24 @@ class HttpProxySettings:
             raise ValueError("Invalid URL scheme")
 
         port = parsed_url.port if parsed_url.port else default_port
-        return cls(parsed_url.hostname, port, parsed_url.username, parsed_url.password)
+
+        # Special characters in the credentials have to be percent-encoded in the URL, but not in the credentials that are
+        # sent to the proxy
+        username = unquote(parsed_url.username) if parsed_url.username else None
+        password = unquote(parsed_url.password) if parsed_url.password is not None else None
+        if username and password is None:
+            raise ValueError("No password configured for Basic Auth")
+
+        return cls(parsed_url.hostname, port, username, password)
 
     @property
     def proxy_authorization_header(self) -> str | None:
         if not self.basic_auth_user:
             return None
-        if not self.basic_auth_password:
+        if self.basic_auth_password is None:
             raise ValueError("No password configured for Basic Auth")
 
-        basic_auth_token = b64encode(f"{quote(self.basic_auth_user)}:{quote(self.basic_auth_password)}".encode())
+        basic_auth_token = b64encode(f"{self.basic_auth_user}:{self.basic_auth_password}".encode())
         return basic_auth_token.decode("utf-8")
 
 

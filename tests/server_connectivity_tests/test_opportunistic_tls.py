@@ -5,6 +5,7 @@ from sslyze.errors import ServerRejectedOpportunisticTlsNegotiation
 from sslyze.json.json_output import _ServerTlsProbingResultAsJson
 from sslyze.server_connectivity import check_connectivity_to_server
 from sslyze.server_setting import ServerNetworkConfiguration, ServerNetworkLocation
+from tests.opportunistic_tls_servers import SmtpServer
 
 
 class TestOpportunisticTls:
@@ -61,3 +62,22 @@ class TestOpportunisticTls:
                 server_location=server_location,
                 network_configuration=network_configuration,
             )
+
+    @pytest.mark.parametrize("command", ["GREETING", "EHLO", "STARTTLS"])
+    def test_smtp_but_server_reply_is_not_utf8(self, command):
+        # Given an SMTP server that rejects one of the commands, with a message that is not encoded in UTF-8
+        with SmtpServer(replies={command: "421 Bitte sp\xe4ter versuchen\r\n".encode("latin-1")}) as server:
+            server_location = ServerNetworkLocation(
+                hostname=server.hostname, ip_address=server.ip_address, port=server.port
+            )
+            network_configuration = ServerNetworkConfiguration(
+                tls_server_name_indication=server.hostname,
+                tls_opportunistic_encryption=ProtocolWithOpportunisticTlsEnum.SMTP,
+            )
+
+            # When testing connectivity, it fails with the right error
+            with pytest.raises(ServerRejectedOpportunisticTlsNegotiation, match="Bitte sp\ufffdter versuchen"):
+                check_connectivity_to_server(
+                    server_location=server_location,
+                    network_configuration=network_configuration,
+                )

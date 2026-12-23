@@ -114,5 +114,14 @@ class _ConnectivityTesterThread(threading.Thread):
                 self._results_queue_out.put((scan_request, tls_probing_result))
             except ConnectionToServerFailed as e:
                 self._results_queue_out.put((scan_request, e))
+            except Exception as e:  # noqa: BLE001
+                # Always return a result: if this thread died here, the scanner would wait for it forever
+                unexpected_error = ConnectionToServerFailed(
+                    server_location=scan_request.server_location,
+                    network_configuration=scan_request.network_configuration,
+                    error_message=f"Unexpected error during connectivity testing: {e!r}",
+                )
+                unexpected_error.__cause__ = e
+                self._results_queue_out.put((scan_request, unexpected_error))
 
             self._scan_requests_queue_in.task_done()

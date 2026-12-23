@@ -1,3 +1,5 @@
+from unittest import mock
+
 from sslyze import ServerNetworkLocation, ServerScanRequest, ServerTlsProbingResult
 from sslyze.errors import ConnectionToServerFailed
 from sslyze.scanner._mass_connectivity_tester import MassConnectivityTester
@@ -59,3 +61,35 @@ class TestMassConnectivityTester:
         tester._results_queue.join()
         for thread in tester._all_worker_threads:
             assert not thread.is_alive()
+
+    def test_unexpected_error(self):
+        # Given two servers to scan
+        request1 = ServerScanRequest(server_location=ServerNetworkLocation(hostname="localhost", port=12345))
+        request2 = ServerScanRequest(server_location=ServerNetworkLocation(hostname="localhost", port=54321))
+
+        # And testing connectivity against them triggers an exception that SSLyze does not know about
+        with mock.patch(
+            "sslyze.scanner._mass_connectivity_tester.check_connectivity_to_server",
+            side_effect=ValueError("some bug"),
+        ):
+            # When using the MassConnectivityTester to test connectivity, with a single worker thread
+            tester = MassConnectivityTester(concurrent_server_scans_count=1)
+            tester.start_work([request1, request2])
+
+            # Then the thread processes both servers and exits
+            # Check this first so that the test fails instead of hanging forever if the thread did not return a result
+            for thread in tester._all_worker_threads:
+                thread.join(timeout=10)
+            assert tester._results_queue.qsize() == 3
+
+        errors = {}
+        tester.wait_until_all_work_was_processed(
+            server_connectivity_test_completed_callback=mock.Mock(side_effect=AssertionError),
+            server_connectivity_test_error_callback=lambda request, error: errors.update({request.uuid: error}),
+        )
+
+        # And the unexpected error was returned for each server
+        assert set(errors) == {request1.uuid, request2.uuid}
+        for error in errors.values():
+            assert "ValueError('some bug')" in error.error_message
+            assert isinstance(error.__cause__, ValueError)

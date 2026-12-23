@@ -12,6 +12,8 @@ from cryptography.x509.ocsp import OCSPResponseStatus
 from sslyze.plugins.certificate_info._cert_chain_analyzer import CertificateDeploymentAnalysisResult
 from sslyze.plugins.certificate_info._certificate_utils import (
     get_common_names,
+    get_public_key,
+    get_signature_hash_algorithm,
     parse_subject_alternative_name_extension,
 )
 from sslyze.plugins.plugin_base import OptParseCliOption, ScanCommandCliConnector
@@ -80,7 +82,7 @@ class _CertificateInfoCliConnector(
         all_leaf_public_key_names = []
         for cert_deployment in result.certificate_deployments:
             leaf_certificate = cert_deployment.received_certificate_chain[0]
-            all_leaf_public_key_names.append(leaf_certificate.public_key().__class__.__name__)
+            all_leaf_public_key_names.append(_get_public_key_algorithm_as_text(leaf_certificate))
 
         leaf_certs_description = str(len(result.certificate_deployments))
         if result.certificate_deployments:
@@ -118,7 +120,7 @@ class _CertificateInfoCliConnector(
         else:
             deployment_as_txt = [
                 cls._format_subtitle(
-                    f"Certificate Chain #{index} ({leaf_certificate.public_key().__class__.__name__}, SNI enabled)"
+                    f"Certificate Chain #{index} ({_get_public_key_algorithm_as_text(leaf_certificate)}, SNI enabled)"
                 )
             ]
 
@@ -286,15 +288,16 @@ class _CertificateInfoCliConnector(
             cls._format_field("Serial Number:", str(certificate.serial_number)),
             cls._format_field("Not Before:", certificate.not_valid_before_utc.date().isoformat()),
             cls._format_field("Not After:", certificate.not_valid_after_utc.date().isoformat()),
-            cls._format_field("Public Key Algorithm:", certificate.public_key().__class__.__name__),
+            cls._format_field("Public Key Algorithm:", _get_public_key_algorithm_as_text(certificate)),
         ]
 
-        if certificate.signature_hash_algorithm:
+        signature_hash_algorithm = get_signature_hash_algorithm(certificate)
+        if signature_hash_algorithm:
             # The signature_hash_algorithm can be None if signature did not use separate hash (ED25519, ED448)
             # https://cryptography.io/en/latest/x509/reference/#cryptography.x509.Certificate.signature_hash_algorithm
-            text_output.append(cls._format_field("Signature Algorithm:", certificate.signature_hash_algorithm.name))
+            text_output.append(cls._format_field("Signature Algorithm:", signature_hash_algorithm.name))
 
-        public_key = certificate.public_key()
+        public_key = get_public_key(certificate)
         if isinstance(public_key, EllipticCurvePublicKey):
             text_output.append(cls._format_field("Key Size:", str(public_key.curve.key_size)))
             text_output.append(cls._format_field("Curve:", str(public_key.curve.name)))
@@ -313,6 +316,11 @@ class _CertificateInfoCliConnector(
             text_output.append(cls._format_field("SubjAltName - IP Addresses", str(subj_alt_name_ext.ip_addresses)))
 
         return text_output
+
+
+def _get_public_key_algorithm_as_text(certificate: Certificate) -> str:
+    public_key = get_public_key(certificate)
+    return public_key.__class__.__name__ if public_key else "Unsupported"
 
 
 def _get_subject_as_short_text(certificate: Certificate) -> str:

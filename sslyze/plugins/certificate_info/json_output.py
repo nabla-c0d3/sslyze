@@ -20,7 +20,9 @@ from sslyze import (
 from sslyze.json.pydantic_utils import BaseModelWithOrmMode, StrFromEnumValueName
 from sslyze.json.scan_attempt_json import ScanCommandAttemptAsJson
 from sslyze.plugins.certificate_info._certificate_utils import (
+    get_public_key,
     get_public_key_sha256,
+    get_signature_hash_algorithm,
     parse_subject_alternative_name_extension,
 )
 
@@ -134,7 +136,7 @@ class _HashAlgorithmAsJson(BaseModelWithOrmMode):
 
 class _CertificateAsJson(BaseModelWithOrmMode):
     as_pem: str
-    hpkp_pin: str  # RFC 7469
+    hpkp_pin: str | None  # RFC 7469; None if the public key could not be parsed
     fingerprint_sha1: str
     fingerprint_sha256: str
 
@@ -143,7 +145,8 @@ class _CertificateAsJson(BaseModelWithOrmMode):
     not_valid_after: datetime
     subject_alternative_name: _SubjAltNameAsJson
 
-    # The signature_hash_algorithm can be None if signature did not use separate hash (ED25519, ED448)
+    # The signature_hash_algorithm can be None if signature did not use separate hash (ED25519, ED448) or if
+    # the algorithm is not supported by the cryptography module
     # https://cryptography.io/en/latest/x509/reference/#cryptography.x509.Certificate.signature_hash_algorithm
     signature_hash_algorithm: _HashAlgorithmAsJson | None
     signature_algorithm_oid: _ObjectIdentifierAsJson
@@ -153,7 +156,8 @@ class _CertificateAsJson(BaseModelWithOrmMode):
     subject: _X509NameAsJson | None
     issuer: _X509NameAsJson | None
 
-    public_key: _PublicKeyAsJson
+    # The public_key can be None if its algorithm or curve is not supported by the cryptography module, or if it is invalid
+    public_key: _PublicKeyAsJson | None
 
     @model_validator(mode="before")
     @classmethod
@@ -177,11 +181,12 @@ class _CertificateAsJson(BaseModelWithOrmMode):
         except ValueError:
             issuer_field = None
 
+        public_key = get_public_key(certificate)
         subj_alt_name_ext = parse_subject_alternative_name_extension(certificate)
 
         return {
             "as_pem": certificate.public_bytes(Encoding.PEM).decode("ascii"),
-            "hpkp_pin": b64encode(get_public_key_sha256(certificate)).decode("ascii"),
+            "hpkp_pin": b64encode(get_public_key_sha256(certificate)).decode("ascii") if public_key else None,
             "fingerprint_sha1": b64encode(certificate.fingerprint(hashes.SHA1())).decode("ascii"),
             "fingerprint_sha256": b64encode(certificate.fingerprint(hashes.SHA256())).decode("ascii"),
             "serial_number": certificate.serial_number,
@@ -191,11 +196,11 @@ class _CertificateAsJson(BaseModelWithOrmMode):
                 dns_names=subj_alt_name_ext.dns_names,
                 ip_addresses=subj_alt_name_ext.ip_addresses,
             ),
-            "signature_hash_algorithm": certificate.signature_hash_algorithm,
+            "signature_hash_algorithm": get_signature_hash_algorithm(certificate),
             "signature_algorithm_oid": certificate.signature_algorithm_oid,
             "subject": subject_field,
             "issuer": issuer_field,
-            "public_key": certificate.public_key(),
+            "public_key": public_key,
         }
 
 

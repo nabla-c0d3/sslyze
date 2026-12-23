@@ -16,9 +16,12 @@ class CommandLineServerStringParser:
     """
 
     SERVER_STRING_ERROR_BAD_PORT = "Not a valid host:port"
+    SERVER_STRING_ERROR_BAD_HOSTNAME = "Not a valid hostname"
 
     @classmethod
     def parse_server_string(cls, server_str: str) -> tuple[str, str | None, int | None]:
+        original_server_str = server_str
+
         # Extract ip from target
         ip = None
         if "{" in server_str and "}" in server_str:
@@ -40,6 +43,17 @@ class CommandLineServerStringParser:
 
             # Fallback to ipv4
             (host, port) = cls._parse_ipv4_server_string(server_str)
+
+        # Ensure the hostname can be converted to ACE format, as done by ServerNetworkLocation
+        try:
+            is_valid_hostname = bool(host.encode("idna"))
+        except UnicodeError:
+            # For example if one of the labels is empty or too long
+            is_valid_hostname = False
+        if not is_valid_hostname:
+            raise InvalidServerStringError(
+                server_string=original_server_str, error_message=cls.SERVER_STRING_ERROR_BAD_HOSTNAME
+            )
 
         return host, ip, port
 
@@ -64,11 +78,12 @@ class CommandLineServerStringParser:
             )
 
         port = None
-        target_split = server_str.split("]")
-        ipv6_addr = target_split[0].split("[")[1]
-        if ":" in target_split[1]:  # port was specified
+        ipv6_addr, closing_bracket, port_str = server_str.partition("[")[2].partition("]")
+        if not closing_bracket:
+            raise InvalidServerStringError(server_string=server_str, error_message=cls.SERVER_STRING_ERROR_BAD_PORT)
+        if ":" in port_str:  # port was specified
             try:
-                port = int(target_split[1].rsplit(":")[1])
+                port = int(port_str.split(":")[1])
             except ValueError:  # Port is not an int
                 raise InvalidServerStringError(server_string=server_str, error_message=cls.SERVER_STRING_ERROR_BAD_PORT)
         return ipv6_addr, port

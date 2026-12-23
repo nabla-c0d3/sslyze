@@ -23,6 +23,34 @@ class TestCommandLineParser:
         parsed_hostnames = {server_location.hostname for server_location, _ in parsed_command_line.servers_to_scans}
         assert parsed_hostnames == {"www.google.com", "www.facebook.com"}
 
+    @pytest.mark.parametrize(
+        "invalid_target",
+        [
+            pytest.param("www..com", id="empty label"),
+            pytest.param(f"{'a' * 64}.com", id="label too long"),
+            pytest.param("www..com{127.0.0.1}", id="empty label with IP address"),
+            pytest.param("[::1", id="missing closing bracket"),
+            pytest.param("localhost{[::1}", id="missing closing bracket in IP address"),
+            pytest.param("{127.0.0.1}", id="no hostname"),
+        ],
+    )
+    def test_invalid_target(self, invalid_target):
+        # Given a command line with an invalid target and a valid one
+        command_line = ["sslyze", invalid_target, "localhost{127.0.0.1}"]
+
+        # When parsing it, it succeeds
+        with mock.patch.object(sys, "argv", command_line):
+            parsed_command_line = CommandLineParser(sslyze_version="test").parse_command_line()
+
+        # Then the invalid target is returned as such
+        assert len(parsed_command_line.invalid_servers) == 1
+        assert parsed_command_line.invalid_servers[0].server_string in invalid_target
+        assert parsed_command_line.invalid_servers[0].server_string
+
+        # And the valid target will be scanned
+        parsed_hostnames = [server_location.hostname for server_location, _ in parsed_command_line.servers_to_scans]
+        assert parsed_hostnames == ["localhost"]
+
     def test_targets_in_file_not_found(self):
         # Given a command line that reads the targets from a file that does not exist
         missing_file = _TEST_TARGETS_FILE.parent / "does_not_exist.txt"

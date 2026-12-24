@@ -10,6 +10,10 @@ class InvalidServerNetworkConfigurationError(Exception):
     """Raised when trying to create a ServerNetworkConfiguration with invalid settings."""
 
 
+class InvalidServerHostnameError(ValueError):
+    """Raised when trying to create a ServerNetworkLocation with a hostname that is not valid."""
+
+
 class ServerHostnameCouldNotBeResolved(Exception):
     """Raised when trying to create a ServerNetworkLocationViaDirectConnection but DNS lookup failed."""
 

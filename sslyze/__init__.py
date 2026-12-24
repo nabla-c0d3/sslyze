@@ -39,7 +39,7 @@ from sslyze.scanner.scan_command_attempt import (
     ScanCommandErrorReasonEnum,
 )
 from sslyze.scanner.scanner import Scanner
-from sslyze.errors import ServerHostnameCouldNotBeResolved
+from sslyze.errors import InvalidServerHostnameError, ServerHostnameCouldNotBeResolved
 
 
 # Classes with the scan results

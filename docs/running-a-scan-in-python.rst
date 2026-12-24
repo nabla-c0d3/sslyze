@@ -19,9 +19,9 @@ information about the server to scan(hostname, port, etc.)::
             ServerScanRequest(server_location=ServerNetworkLocation(hostname="cloudflare.com")),
             ServerScanRequest(server_location=ServerNetworkLocation(hostname="google.com")),
         ]
-    except ServerHostnameCouldNotBeResolved:
-        # Handle bad input ie. invalid hostnames
-        print("Error resolving the supplied hostnames")
+    except (ServerHostnameCouldNotBeResolved, InvalidServerHostnameError) as e:
+        # Handle bad input ie. invalid hostnames or hostnames that could not be resolved
+        print(f"Invalid server: {e}")
         return
 
 More details can optionally be supplied to the ``ServerScanRequest``, including:

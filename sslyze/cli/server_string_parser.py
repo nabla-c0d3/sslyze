@@ -1,5 +1,7 @@
+import ipaddress
 import socket
 from dataclasses import dataclass
+from urllib.parse import urlsplit
 
 
 @dataclass(frozen=True)
@@ -13,62 +15,41 @@ class InvalidServerStringError(Exception):
 class CommandLineServerStringParser:
     """Utility class to parse a 'host:port{ip}' string taken from the command line into a valid (host,ip, port) tuple.
     Supports IPV6 addresses.
+
+    The validity of the hostname itself is checked by ServerNetworkLocation, so it is the same for CLI and API users.
     """
 
     SERVER_STRING_ERROR_BAD_PORT = "Not a valid host:port"
+    SERVER_STRING_ERROR_BAD_IP = "Not a valid IP address"
 
     @classmethod
     def parse_server_string(cls, server_str: str) -> tuple[str, str | None, int | None]:
-        # Extract ip from target
+        # The {ip} suffix is specific to SSLyze, so it has to be split off manually
+        host_and_port, has_ip, ip_part = server_str.partition("{")
         ip = None
-        if "{" in server_str and "}" in server_str:
-            raw_target = server_str.split("{")
-            raw_ip = raw_target[1]
-
-            ip = raw_ip.replace("}", "")
-
-            # Clean the target
-            server_str = raw_target[0]
-
-        # Look for ipv6 hint in target
-        if "[" in server_str:
-            (host, port) = cls._parse_ipv6_server_string(server_str)
-        else:
-            # Look for ipv6 hint in the ip
-            if ip is not None and "[" in ip:
-                (ip, port) = cls._parse_ipv6_server_string(ip)
-
-            # Fallback to ipv4
-            (host, port) = cls._parse_ipv4_server_string(server_str)
-
-        return host, ip, port
-
-    @classmethod
-    def _parse_ipv4_server_string(cls, server_str: str) -> tuple[str, int | None]:
-        host = server_str
-        port = None
-        if ":" in server_str:
-            host = (server_str.split(":"))[0]  # hostname or ipv4 address
+        if has_ip:
+            if not ip_part.endswith("}"):
+                raise InvalidServerStringError(server_string=server_str, error_message=cls.SERVER_STRING_ERROR_BAD_IP)
+            ip_str = ip_part[:-1]
+            if ip_str.startswith("[") and ip_str.endswith("]"):  # Optional brackets around an IPv6 address
+                ip_str = ip_str[1:-1]
             try:
-                port = int((server_str.split(":"))[1])
-            except ValueError:  # Port is not an int
-                raise InvalidServerStringError(server_string=server_str, error_message=cls.SERVER_STRING_ERROR_BAD_PORT)
+                ip = str(ipaddress.ip_address(ip_str))
+            except ValueError:
+                raise InvalidServerStringError(server_string=server_str, error_message=cls.SERVER_STRING_ERROR_BAD_IP)
 
-        return host, port
+        # What's left (host:port or [ipv6]:port) is the authority part of a URL
+        try:
+            parsed = urlsplit(f"//{host_and_port}")
+            host, port = parsed.hostname, parsed.port
+        except ValueError:  # Port not an int or out of range, unbalanced brackets, invalid IPv6 address
+            raise InvalidServerStringError(server_string=server_str, error_message=cls.SERVER_STRING_ERROR_BAD_PORT)
+        if not host or parsed.username or parsed.password or parsed.path or parsed.query or parsed.fragment:
+            raise InvalidServerStringError(server_string=server_str, error_message=cls.SERVER_STRING_ERROR_BAD_PORT)
 
-    @classmethod
-    def _parse_ipv6_server_string(cls, server_str: str) -> tuple[str, int | None]:
-        if not socket.has_ipv6:
+        if not socket.has_ipv6 and (":" in host or (ip and ":" in ip)):
             raise InvalidServerStringError(
                 server_string=server_str, error_message="IPv6 is not supported on this platform"
             )
 
-        port = None
-        target_split = server_str.split("]")
-        ipv6_addr = target_split[0].split("[")[1]
-        if ":" in target_split[1]:  # port was specified
-            try:
-                port = int(target_split[1].rsplit(":")[1])
-            except ValueError:  # Port is not an int
-                raise InvalidServerStringError(server_string=server_str, error_message=cls.SERVER_STRING_ERROR_BAD_PORT)
-        return ipv6_addr, port
+        return host, ip, port

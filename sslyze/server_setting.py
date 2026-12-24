@@ -9,7 +9,11 @@ from nassl.base_ssl_client import OpenSslFileTypeEnum
 from nassl.openssl_1_1_1.ssl_client import SslClient_OpenSSL_1_1_1
 
 from sslyze.connection_helpers.opportunistic_tls_helpers import ProtocolWithOpportunisticTlsEnum
-from sslyze.errors import InvalidServerNetworkConfigurationError, ServerHostnameCouldNotBeResolved
+from sslyze.errors import (
+    InvalidServerHostnameError,
+    InvalidServerNetworkConfigurationError,
+    ServerHostnameCouldNotBeResolved,
+)
 
 
 @dataclass(frozen=True)
@@ -94,8 +98,14 @@ class ServerNetworkLocation:
     def __post_init__(self) -> None:
         # Official workaround for frozen=True: https://docs.python.org/3/library/dataclasses.html#frozen-instances
         # Store the hostname in ACE format in the case the domain name is unicode
-        hostname = self.hostname
-        object.__setattr__(self, "hostname", hostname.encode("idna").decode("utf-8"))
+        if not self.hostname:
+            raise InvalidServerHostnameError("No hostname was supplied")
+        try:
+            ace_hostname = self.hostname.encode("idna").decode("utf-8")
+        except UnicodeError as e:
+            # For example if one of the labels is empty or too long
+            raise InvalidServerHostnameError(f"Invalid hostname {self.hostname!r}: {e}") from e
+        object.__setattr__(self, "hostname", ace_hostname)
 
         if self.http_proxy_settings and self.ip_address:
             raise ValueError(

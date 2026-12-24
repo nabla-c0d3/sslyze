@@ -10,6 +10,7 @@ from sslyze.cli.server_string_parser import (
     InvalidServerStringError,
 )
 from sslyze.connection_helpers.opportunistic_tls_helpers import ProtocolWithOpportunisticTlsEnum
+from sslyze.errors import InvalidServerHostnameError
 from sslyze.plugins import plugin_base
 from sslyze.plugins.certificate_info.trust_stores.trust_store_repository import TrustStoresRepository
 from sslyze.plugins.plugin_base import OptParseCliOption
@@ -278,37 +279,36 @@ class CommandLineParser:
 
             # Figure out how we're going to connect to the server
             server_location: ServerNetworkLocation
-            if http_proxy_settings:
-                # Connect to the server via an HTTP proxy
-                # A limitation when using the CLI is that only one http_proxy_settings can be specified for all servers
-                server_location = ServerNetworkLocation(
-                    hostname=hostname,
-                    port=final_port,
-                    http_proxy_settings=http_proxy_settings,
-                )
-            else:
-                # Connect to the server directly
-                if ip_address:
+            try:
+                if http_proxy_settings:
+                    # Connect to the server via an HTTP proxy
+                    # A limitation when using the CLI is that only one http_proxy_settings can be specified for all
+                    # servers
+                    server_location = ServerNetworkLocation(
+                        hostname=hostname,
+                        port=final_port,
+                        http_proxy_settings=http_proxy_settings,
+                    )
+                else:
+                    # Connect to the server directly; if no IP address was supplied, a DNS lookup will be done
                     server_location = ServerNetworkLocation(
                         hostname=hostname,
                         port=final_port,
                         ip_address=ip_address,
                     )
-                else:
-                    # No IP address supplied - do a DNS lookup
-                    try:
-                        server_location = ServerNetworkLocation(
-                            hostname=hostname,
-                            port=final_port,
-                        )
-                    except ServerHostnameCouldNotBeResolved:
-                        invalid_server_strings.append(
-                            InvalidServerStringError(
-                                server_string=f"{hostname}:{final_port}",
-                                error_message=f"Could not resolve hostname {hostname}",
-                            )
-                        )
-                        continue
+            except InvalidServerHostnameError as e:
+                invalid_server_strings.append(
+                    InvalidServerStringError(server_string=server_string, error_message=str(e))
+                )
+                continue
+            except ServerHostnameCouldNotBeResolved:
+                invalid_server_strings.append(
+                    InvalidServerStringError(
+                        server_string=f"{hostname}:{final_port}",
+                        error_message=f"Could not resolve hostname {hostname}",
+                    )
+                )
+                continue
 
             # Figure out extra network config for this server
             # Opportunistic TLS

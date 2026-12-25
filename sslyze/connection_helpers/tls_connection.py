@@ -142,6 +142,10 @@ _HANDSHAKE_REJECTED_TLS_ERRORS = {
     # https://github.com/nabla-c0d3/sslyze/issues/717
     "ssl3_read_bytes:unexpected message": "TLS error: unexpected message",
     "ssl3_read_bytes:invalid alert": "TLS error: invalid alert",
+    # Java servers reject a ClientHello without a group they support with this alert instead of handshake_failure
+    "alert unexpected message": "TLS alert: unexpected message",
+    # wolfSSL servers before 5.9.4 reply to such a ClientHello with a HelloRetryRequest for a group that was not offered
+    "bad key share": "TLS error: bad key share",
 }
 
 

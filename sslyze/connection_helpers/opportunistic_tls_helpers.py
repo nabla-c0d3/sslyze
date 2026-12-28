@@ -120,7 +120,7 @@ class _SmtpHelper(_OpportunisticTlsHelper):
             raise OpportunisticTlsError(f"Unexpected error while performing the SMTP EHLO handshake: {exc!s}")
 
         if code != 220:
-            server_reply_as_str = server_reply_as_bytes.decode()
+            server_reply_as_str = server_reply_as_bytes.decode(errors="replace")
             raise OpportunisticTlsError(
                 f"Server did not send a '220 service ready' SMTP message: {server_reply_as_str}"
             )
@@ -131,7 +131,7 @@ class _SmtpHelper(_OpportunisticTlsHelper):
             raise OpportunisticTlsError(f"Unexpected error while performing the SMTP EHLO handshake: {exc!s}")
 
         if code != 250:
-            server_reply_as_str = server_reply_as_bytes.decode()
+            server_reply_as_str = server_reply_as_bytes.decode(errors="replace")
             raise OpportunisticTlsError(f"SMTP EHLO was rejected: {server_reply_as_str}")
 
         if not smtp.has_extn("starttls"):
@@ -143,7 +143,7 @@ class _SmtpHelper(_OpportunisticTlsHelper):
             raise OpportunisticTlsError(f"Unexpected error while performing the SMTP EHLO handshake: {exc!s}")
 
         if code != 220:
-            server_reply_as_str = server_reply_as_bytes.decode()
+            server_reply_as_str = server_reply_as_bytes.decode(errors="replace")
             raise OpportunisticTlsError(f"SMTP STARTTLS rejected: {server_reply_as_str}")
 
 

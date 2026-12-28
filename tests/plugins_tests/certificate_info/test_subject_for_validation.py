@@ -13,10 +13,6 @@ class TestGetSubjectForValidation:
             ("www.example.com", DNSName("www.example.com")),
             # Fully-qualified domain name with a trailing dot
             ("www.example.com.", DNSName("www.example.com")),
-            # Non-ASCII hostnames, including with a trailing dot and with a trailing ideographic full stop
-            ("测试.example", DNSName("xn--0zwm56d.example")),
-            ("测试.example.", DNSName("xn--0zwm56d.example")),
-            ("测试.example。", DNSName("xn--0zwm56d.example")),
             # Looks like an IP address but isn't one
             ("192.0.2.10.5", DNSName("192.0.2.10.5")),
             # IP addresses, including an IPv6 address that is not in its compressed form
@@ -27,8 +23,3 @@ class TestGetSubjectForValidation:
     )
     def test(self, server_name_indication: str, expected_subject: DNSName | IPAddress) -> None:
         assert _get_subject_for_validation(server_name_indication) == expected_subject
-
-    @pytest.mark.parametrize("server_name_indication", [".", "www.example.com.."])
-    def test_invalid_hostname(self, server_name_indication: str) -> None:
-        with pytest.raises(ValueError):
-            _get_subject_for_validation(server_name_indication)

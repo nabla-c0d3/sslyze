@@ -29,9 +29,22 @@ class TestServerNetworkLocation:
 
 
 class TestServerNetworkConfiguration:
-    def test_invalid_server_name_indication(self):
+    @pytest.mark.parametrize("invalid_server_name_indication", ["www..com", ".", "www.example.com.."])
+    def test_invalid_server_name_indication(self, invalid_server_name_indication: str):
         with pytest.raises(InvalidServerNetworkConfigurationError):
-            ServerNetworkConfiguration(tls_server_name_indication="www..com")
+            ServerNetworkConfiguration(tls_server_name_indication=invalid_server_name_indication)
+
+    @pytest.mark.parametrize(
+        "server_name_indication, expected_server_name_indication",
+        [
+            pytest.param("测试.example", "xn--0zwm56d.example", id="no trailing dot"),
+            pytest.param("测试.example.", "xn--0zwm56d.example.", id="trailing dot"),
+            pytest.param("测试.example。", "xn--0zwm56d.example.", id="trailing ideographic full stop"),
+        ],
+    )
+    def test_non_ascii_server_name_indication(self, server_name_indication: str, expected_server_name_indication: str):
+        network_config = ServerNetworkConfiguration(tls_server_name_indication=server_name_indication)
+        assert network_config.tls_server_name_indication == expected_server_name_indication
 
     def test_xmpp_to_hostname_defaults_to_unicode_hostname(self):
         # Given a non-ASCII hostname

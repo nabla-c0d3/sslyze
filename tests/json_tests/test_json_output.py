@@ -1,7 +1,13 @@
 from datetime import datetime, timezone
 from pathlib import Path
 
-from sslyze import ScanCommandAttemptStatusEnum, ScanCommandErrorReasonEnum, ServerScanStatusEnum
+from sslyze import (
+    HttpProxySettings,
+    ScanCommandAttemptStatusEnum,
+    ScanCommandErrorReasonEnum,
+    ServerNetworkLocation,
+    ServerScanStatusEnum,
+)
 from sslyze.json.json_output import ServerScanResultAsJson, SslyzeOutputAsJson
 from sslyze.plugins.compression_plugin import CompressionScanResult
 from sslyze.scanner.models import CompressionScanAttempt
@@ -43,6 +49,30 @@ class TestSslyzeOutputAsJson:
         )
         json_output_as_str = json_output.model_dump_json()
         assert json_output_as_str
+
+        # And it can be parsed again
+        assert SslyzeOutputAsJson.model_validate_json(json_output_as_str)
+
+    def test_http_proxy_password_not_in_output(self):
+        # Given a scan done through an HTTP proxy that requires a password
+        server_location = ServerNetworkLocation(
+            hostname="www.example.com",
+            port=443,
+            http_proxy_settings=HttpProxySettings("proxy.example.com", 8080, "proxy_user", "proxy_secret"),
+        )
+        server_scan_result = ServerScanResultFactory.create(server_location=server_location)
+
+        # When converting it to JSON, it succeeds
+        json_output_as_str = SslyzeOutputAsJson(
+            server_scan_results=[ServerScanResultAsJson.model_validate(server_scan_result)],
+            invalid_server_strings=[],
+            date_scans_started=datetime.now(timezone.utc),
+            date_scans_completed=datetime.now(timezone.utc),
+        ).model_dump_json()
+
+        # And the proxy's password is not in the output
+        assert "proxy_user" in json_output_as_str
+        assert "proxy_secret" not in json_output_as_str
 
         # And it can be parsed again
         assert SslyzeOutputAsJson.model_validate_json(json_output_as_str)

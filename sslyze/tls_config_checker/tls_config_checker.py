@@ -18,6 +18,7 @@ from sslyze import (
     ServerScanResult,
     ServerScanStatusEnum,
 )
+from sslyze.plugins.certificate_info._certificate_utils import get_public_key
 from sslyze.plugins.http_headers_plugin import HttpHeadersScanResult
 from sslyze.plugins.supported_groups_plugin import SupportedGroupsScanResult
 
@@ -349,12 +350,17 @@ def _check_certificates(
         # Validate certificate trust
         leaf_cert = cert_deployment.received_certificate_chain[0]
         if not cert_deployment.verified_certificate_chain:
+            try:
+                leaf_cert_subject = leaf_cert.subject.rfc4514_string()
+            except ValueError:
+                # Cryptography could not parse the certificate https://github.com/nabla-c0d3/sslyze/issues/495
+                leaf_cert_subject = "a certificate with an invalid subject"
             issues_with_certificates["certificate_path_validation"] = (
-                f"Certificate path validation failed for {leaf_cert.subject.rfc4514_string()}."
+                f"Certificate path validation failed for {leaf_cert_subject}."
             )
 
         # Validate the public key
-        public_key = leaf_cert.public_key()
+        public_key = get_public_key(leaf_cert)
         if isinstance(public_key, EllipticCurvePublicKey):
             deployed_key_algorithms.add("ecdsa")
             if public_key.curve.name not in tls_config.certificate_curves:
@@ -370,7 +376,7 @@ def _check_certificates(
                 )
 
         else:
-            deployed_key_algorithms.add(public_key.__class__.__name__)
+            deployed_key_algorithms.add(public_key.__class__.__name__ if public_key else "unsupported")
 
         deployed_signature_algorithms.add(leaf_cert.signature_algorithm_oid._name)  # type: ignore
 

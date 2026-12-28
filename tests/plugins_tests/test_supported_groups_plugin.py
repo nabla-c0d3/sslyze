@@ -1,6 +1,9 @@
+import pytest
 from nassl.ephemeral_key_info import OpenSslGroupNameEnum
 
 from sslyze import ServerNetworkLocation
+from sslyze.connection_helpers.tls_connection import SslConnection
+from sslyze.errors import TlsHandshakeTimedOut
 from sslyze.plugins.supported_groups_plugin import (
     SupportedGroupsImplementation,
     SupportedGroupsScanResult,
@@ -14,6 +17,7 @@ from sslyze.server_connectivity import (
 from tests.connectivity_utils import check_connectivity_to_server_and_return_info
 from tests.factories import ServerConnectivityInfoFactory
 from tests.markers import can_only_run_on_linux_64
+from tests.misbehaving_tls_server import ServerRejectingAllGroups, TlsLibraryEnum
 from tests.openssl_server import ClientAuthConfigEnum, LegacyOpenSslServer, ModernOpenSslServer, S_Server_OpenSSL_4_0_0
 
 
@@ -112,6 +116,34 @@ class TestSupportedGroupsPluginWithNoUsableTlsVersion:
         assert result_as_json
 
 
+class TestSupportedGroupsPluginWithMisbehavingServer:
+    @pytest.mark.parametrize("tls_library_to_mimic", TlsLibraryEnum)
+    def test_groups_are_rejected(self, tls_library_to_mimic: TlsLibraryEnum) -> None:
+        # Given a TLS 1.3 server that does not send a handshake_failure alert when it supports none of the client's groups
+        with ServerRejectingAllGroups(tls_library_to_mimic) as server:
+            server_location = ServerNetworkLocation(
+                hostname=server.hostname, ip_address=server.ip_address, port=server.port
+            )
+            server_info = ServerConnectivityInfoFactory.create(
+                server_location=server_location,
+                tls_probing_result=ServerTlsProbingResult(
+                    highest_tls_version_supported=TlsVersionEnum.TLS_1_3,
+                    cipher_suite_supported="TLS_AES_128_GCM_SHA256",
+                    client_auth_requirement=ClientAuthRequirementEnum.DISABLED,
+                    supports_ecdh_key_exchange=True,
+                ),
+            )
+
+            # When scanning for supported groups, it succeeds
+            result: SupportedGroupsScanResult = SupportedGroupsImplementation.scan_server(server_info)
+
+        # And the groups were detected as rejected
+        assert result.supported_elliptic_curve_groups == []
+        assert result.rejected_elliptic_curve_groups
+        assert result.supported_post_quantum_groups == []
+        assert result.rejected_post_quantum_groups
+
+
 @can_only_run_on_linux_64
 class TestSupportedGroupsPluginWithLocalServer:
     def test_specific_elliptic_curves_supported(self) -> None:
@@ -127,6 +159,69 @@ class TestSupportedGroupsPluginWithLocalServer:
             result: SupportedGroupsScanResult = SupportedGroupsImplementation.scan_server(server_info)
 
         # And exactly the configured curves were detected as supported, with their OpenSSL 4 group names
+        assert result.supported_elliptic_curve_groups is not None
+        assert {curve.lower() for curve in server_curves} == set(result.supported_elliptic_curve_groups)
+
+    def test_uses_few_connections(self, monkeypatch) -> None:
+        # Given a server that only supports specific elliptic curves
+        server_curves = ["X25519", "X448", "secp384r1", "secp521r1"]
+        with ModernOpenSslServer(groups=":".join(server_curves)) as server:
+            server_location = ServerNetworkLocation(
+                hostname=server.hostname, ip_address=server.ip_address, port=server.port
+            )
+            server_info = check_connectivity_to_server_and_return_info(server_location)
+
+            # And the connections opened by the scan are counted
+            connections_count = 0
+            original_connect = SslConnection.connect
+
+            def connect(ssl_connection: SslConnection, should_retry_connection: bool = True) -> None:
+                nonlocal connections_count
+                connections_count += 1
+                original_connect(ssl_connection, should_retry_connection)
+
+            monkeypatch.setattr(SslConnection, "connect", connect)
+
+            # When scanning for supported groups, it succeeds
+            result: SupportedGroupsScanResult = SupportedGroupsImplementation.scan_server(server_info)
+
+        # And the configured curves were detected as supported
+        assert result.supported_elliptic_curve_groups is not None
+        assert {curve.lower() for curve in server_curves} == set(result.supported_elliptic_curve_groups)
+
+        # And a lot less connections than the number of groups were needed
+        assert connections_count < 10
+
+    def test_inconclusive_error(self, monkeypatch) -> None:
+        # Given a server that only supports specific elliptic curves
+        server_curves = ["X25519", "X448", "secp384r1", "secp521r1"]
+        with ModernOpenSslServer(groups=":".join(server_curves)) as server:
+            server_location = ServerNetworkLocation(
+                hostname=server.hostname, ip_address=server.ip_address, port=server.port
+            )
+            server_info = check_connectivity_to_server_and_return_info(server_location)
+
+            # And the first connection of the scan fails with an inconclusive error
+            connections_count = 0
+            original_connect = SslConnection.connect
+
+            def connect(ssl_connection: SslConnection, should_retry_connection: bool = True) -> None:
+                nonlocal connections_count
+                connections_count += 1
+                if connections_count == 1:
+                    raise TlsHandshakeTimedOut(
+                        server_location=server_location,
+                        network_configuration=server_info.network_configuration,
+                        error_message="Inconclusive error",
+                    )
+                original_connect(ssl_connection, should_retry_connection)
+
+            monkeypatch.setattr(SslConnection, "connect", connect)
+
+            # When scanning for supported groups, it succeeds
+            result: SupportedGroupsScanResult = SupportedGroupsImplementation.scan_server(server_info)
+
+        # And the failed connection did not hide any supported curve
         assert result.supported_elliptic_curve_groups is not None
         assert {curve.lower() for curve in server_curves} == set(result.supported_elliptic_curve_groups)
 

@@ -1,6 +1,7 @@
 import socket
 import time
 from enum import Enum
+from http.client import HTTPException
 from pathlib import Path
 
 from nassl.base_ssl_client import BaseSslClient, ClientCertificateRequested, OpenSslVerifyEnum, TlsVersionEnum
@@ -9,8 +10,12 @@ from nassl.openssl_1_0_2.ssl_client import SslClient_OpenSSL_1_0_2
 from nassl.openssl_1_1_1.ssl_client import SslClient_OpenSSL_1_1_1
 from nassl.openssl_4_0_0.ssl_client import SslClient_OpenSSL_4_0_0
 
-from sslyze.connection_helpers.http_response_parser import HttpResponseParser
-from sslyze.connection_helpers.opportunistic_tls_helpers import OpportunisticTlsError, get_opportunistic_tls_helper
+from sslyze.connection_helpers.http_response_parser import HttpResponseParser, NotAValidHttpResponseError
+from sslyze.connection_helpers.opportunistic_tls_helpers import (
+    OpportunisticTlsError,
+    _OpportunisticTlsHelper,
+    get_opportunistic_tls_helper,
+)
 from sslyze.errors import (
     ConnectionToHttpProxyFailed,
     ConnectionToHttpProxyTimedOut,
@@ -27,6 +32,7 @@ from sslyze.server_setting import (
     ConnectionTypeEnum,
     ServerNetworkConfiguration,
     ServerNetworkLocation,
+    _get_authority,
 )
 
 
@@ -67,16 +73,13 @@ def _open_socket_for_connection_via_http_proxy(
         )
 
         # Send a CONNECT request with the host we want to tunnel to
+        target = _get_authority(server_location.hostname, server_location.port)
+        # The Host header is mandatory with HTTP 1.1; some proxies (such as Apache) reject the request without it
+        connect_request = f"CONNECT {target} HTTP/1.1\r\nHost: {target}\r\n"
         proxy_authorization_header = server_location.http_proxy_settings.proxy_authorization_header
-        if proxy_authorization_header is None:
-            sock.send(f"CONNECT {server_location.hostname}:{server_location.port} HTTP/1.1\r\n\r\n".encode())
-        else:
-            sock.send(
-                (
-                    f"CONNECT {server_location.hostname}:{server_location.port} HTTP/1.1\r\n"
-                    f"Proxy-Authorization: Basic {proxy_authorization_header}\r\n\r\n"
-                ).encode()
-            )
+        if proxy_authorization_header is not None:
+            connect_request += f"Proxy-Authorization: Basic {proxy_authorization_header}\r\n"
+        sock.sendall(f"{connect_request}\r\n".encode())
         http_response = HttpResponseParser.parse_from_socket(sock)
     except TimeoutError:
         raise _ConnectionToHttpProxyTimedOut()
@@ -84,6 +87,8 @@ def _open_socket_for_connection_via_http_proxy(
         raise _HttpProxyRejectedConnection("The HTTP proxy rejected the connection")
     except OSError:
         raise _ConnectionToHttpProxyFailed()
+    except (HTTPException, NotAValidHttpResponseError):
+        raise _HttpProxyRejectedConnection("The HTTP proxy did not return a valid HTTP response")
 
     # Check if the proxy was able to connect to the host
     if http_response.status != 200:
@@ -138,15 +143,62 @@ _HANDSHAKE_REJECTED_TLS_ERRORS = {
     # https://github.com/nabla-c0d3/sslyze/issues/717
     "ssl3_read_bytes:unexpected message": "TLS error: unexpected message",
     "ssl3_read_bytes:invalid alert": "TLS error: invalid alert",
+    # Java servers reject a ClientHello without a group they support with this alert instead of handshake_failure
+    # https://github.com/nabla-c0d3/sslyze/pull/757
+    "alert unexpected message": "TLS alert: unexpected message",
+    # wolfSSL servers before 5.9.4 reply to such a ClientHello with a HelloRetryRequest for a group that was not offered
+    # https://github.com/nabla-c0d3/sslyze/pull/757
+    "bad key share": "TLS error: bad key share",
 }
 
 
-# The groups offered by the OpenSSL 4.0.0 client for TLS 1.3: the groups of the OpenSSL 1.1.1 client plus X25519MLKEM768,
-# with key shares (the "*" prefix) for X25519MLKEM768 and X25519
-# The OpenSSL 4.0.0 default groups are not used as some servers fail the handshake after sending a HelloRetryRequest
-# for one of them (SecP256r1MLKEM768), and sending only an X25519 key share makes some servers send a HelloRetryRequest
-# for X25519MLKEM768 and then reject early data
-_TLS_1_3_GROUPS_FOR_OPENSSL_4_0_0 = "*X25519MLKEM768:*x25519:secp256r1:x448:secp521r1:secp384r1"
+# The errors below mean that the server processed the client hello and did not accept any of the cipher suites, or
+# the TLS version. The other errors (from above) could have a different cause (network glitch, server that cannot handle a
+# large client hello, issue with the specific cipher suite or certificate that was picked, etc.)
+# When adding an error above, also add it here if it fits; if it is left out, it is treated as inconclusive, which is
+# safe but uses more connections when scanning for cipher suites
+NO_SHARED_CIPHER_SUITE_OR_TLS_VERSION_TLS_ERRORS = {
+    _HANDSHAKE_REJECTED_TLS_ERRORS[openssl_error]
+    for openssl_error in [
+        "sslv3 alert handshake failure",
+        "tls alert handshake failure",
+        "insufficient security",
+        # SSL 2.0 server that does not support any of the cipher suites
+        "peer error no cipher",
+        "no cipher list",
+        # The server does not support the TLS version
+        "tlsv1 alert protocol version",
+        "wrong version number",
+        "wrong ssl version",
+        "unsupported protocol",
+    ]
+}
+
+# The errors below mean that the server picked one of the cipher suites offered by the client, but the handshake then
+# failed because of that specific cipher suite (for example, a misconfigured server that sends a certificate that cannot
+# be used with it). They say nothing about the other cipher suites offered by the client
+PICKED_CIPHER_SUITE_FAILED_TLS_ERRORS = {
+    _HANDSHAKE_REJECTED_TLS_ERRORS[openssl_error]
+    for openssl_error in [
+        "wrong certificate type",
+        "certificate unknown",
+        "tlsv1 alert decrypt error",
+    ]
+}
+
+
+# The groups offered by the OpenSSL 4.0.0 client for TLS 1.3: the groups of the OpenSSL 1.1.1 client plus the
+# post-quantum/hybrid groups, as some servers only accept one of them
+# https://github.com/nabla-c0d3/sslyze/issues/755
+# Key shares (the "*" prefix) are sent for:
+# - X25519MLKEM768 and X25519, as sending only an X25519 key share makes some servers send a HelloRetryRequest for
+#   X25519MLKEM768 and then reject early data
+# - SecP256r1MLKEM768, as some servers (such as tls13.1d.pw) intermittently fail the handshake if this group is offered
+#   without a key share
+_TLS_1_3_GROUPS_FOR_OPENSSL_4_0_0 = (
+    "*X25519MLKEM768:*x25519:secp256r1:x448:secp521r1:secp384r1"
+    ":*SecP256r1MLKEM768:SecP384r1MLKEM1024:MLKEM512:MLKEM768:MLKEM1024"
+)
 
 
 class NoCiphersAvailableBugInSSlyze(Exception):
@@ -171,6 +223,7 @@ class SslConnection:
     ) -> None:
         self._server_location = server_location
         self._network_configuration = network_configuration
+        self._opportunistic_tls_helper: _OpportunisticTlsHelper | None = None
 
         # Auto-select the OpenSSL version based on the TLS version if not specified
         final_openssl_version: OpenSslVersionEnum
@@ -265,14 +318,19 @@ class SslConnection:
 
         # Do the Opportunistic/StartTLS negotiation if needed
         if self._network_configuration.tls_opportunistic_encryption:
-            opportunistic_tls_helper = get_opportunistic_tls_helper(
+            self._opportunistic_tls_helper = get_opportunistic_tls_helper(
                 self._network_configuration.tls_opportunistic_encryption,
                 self._network_configuration.xmpp_to_hostname,
                 self._network_configuration.smtp_ehlo_hostname,
             )
             try:
-                opportunistic_tls_helper.prepare_socket_for_tls_handshake(sock)
+                self._opportunistic_tls_helper.prepare_socket_for_tls_handshake(sock)
+            except OSError:
+                # The SSL client does not own the socket yet so close() would not close it
+                sock.close()
+                raise
             except OpportunisticTlsError as e:
+                sock.close()
                 raise ServerRejectedOpportunisticTlsNegotiation(
                     server_location=self._server_location,
                     error_message=e.args[0],
@@ -389,4 +447,6 @@ class SslConnection:
             raise
 
     def close(self) -> None:
+        if self._opportunistic_tls_helper and self.ssl_client.is_handshake_completed():
+            self._opportunistic_tls_helper.close_protocol_session_after_tls_handshake(self.ssl_client)
         self.ssl_client.shutdown()

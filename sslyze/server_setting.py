@@ -1,15 +1,20 @@
+import ipaddress
 import socket
 from base64 import b64encode
 from dataclasses import dataclass
 from enum import Enum
 from pathlib import Path
-from urllib.parse import quote, urlparse
+from urllib.parse import unquote, urlparse
 
 from nassl.base_ssl_client import OpenSslFileTypeEnum
 from nassl.openssl_1_1_1.ssl_client import SslClient_OpenSSL_1_1_1
 
 from sslyze.connection_helpers.opportunistic_tls_helpers import ProtocolWithOpportunisticTlsEnum
-from sslyze.errors import InvalidServerNetworkConfigurationError, ServerHostnameCouldNotBeResolved
+from sslyze.errors import (
+    InvalidServerHostnameError,
+    InvalidServerNetworkConfigurationError,
+    ServerHostnameCouldNotBeResolved,
+)
 
 
 @dataclass(frozen=True)
@@ -17,8 +22,23 @@ class HttpProxySettings:
     hostname: str
     port: int
 
+    # The actual credentials to send to the proxy (not percent-encoded)
     basic_auth_user: str | None = None
     basic_auth_password: str | None = None
+
+    def __post_init__(self) -> None:
+        if self.basic_auth_user is None and self.basic_auth_password is None:
+            return  # No Basic Auth
+
+        # Basic Auth requires both a username and a password, which may be empty
+        if not self.basic_auth_user:
+            raise ValueError("No username configured for Basic Auth")
+        if self.basic_auth_password is None:
+            raise ValueError("No password configured for Basic Auth")
+
+        # The proxy splits the credentials on the first colon; see RFC 7617
+        if ":" in self.basic_auth_user:
+            raise ValueError("The username for Basic Auth cannot contain a colon")
 
     @classmethod
     def from_url(cls, proxy_url: str) -> "HttpProxySettings":
@@ -34,16 +54,19 @@ class HttpProxySettings:
             raise ValueError("Invalid URL scheme")
 
         port = parsed_url.port if parsed_url.port else default_port
-        return cls(parsed_url.hostname, port, parsed_url.username, parsed_url.password)
+
+        # Special characters in the credentials have to be percent-encoded in the URL, but not in the credentials that are
+        # sent to the proxy
+        username = unquote(parsed_url.username) if parsed_url.username is not None else None
+        password = unquote(parsed_url.password) if parsed_url.password is not None else None
+        return cls(parsed_url.hostname, port, username, password)
 
     @property
     def proxy_authorization_header(self) -> str | None:
-        if not self.basic_auth_user:
+        if self.basic_auth_user is None or self.basic_auth_password is None:
             return None
-        if not self.basic_auth_password:
-            raise ValueError("No password configured for Basic Auth")
 
-        basic_auth_token = b64encode(f"{quote(self.basic_auth_user)}:{quote(self.basic_auth_password)}".encode())
+        basic_auth_token = b64encode(f"{self.basic_auth_user}:{self.basic_auth_password}".encode())
         return basic_auth_token.decode("utf-8")
 
 
@@ -80,7 +103,7 @@ class ServerNetworkLocation:
     @property
     def display_string(self) -> str:
         """How to display this location to a user."""
-        return f"{self.hostname}:{self.port}"
+        return _get_authority(self.hostname, self.port)
 
     @property
     def connection_type(self) -> ConnectionTypeEnum:
@@ -94,8 +117,14 @@ class ServerNetworkLocation:
     def __post_init__(self) -> None:
         # Official workaround for frozen=True: https://docs.python.org/3/library/dataclasses.html#frozen-instances
         # Store the hostname in ACE format in the case the domain name is unicode
-        hostname = self.hostname
-        object.__setattr__(self, "hostname", hostname.encode("idna").decode("utf-8"))
+        if not self.hostname:
+            raise InvalidServerHostnameError("No hostname was supplied")
+        try:
+            ace_hostname = self.hostname.encode("idna").decode("utf-8")
+        except UnicodeError as e:
+            # For example if one of the labels is empty or too long
+            raise InvalidServerHostnameError(f"Invalid hostname {self.hostname!r}: {e}") from e
+        object.__setattr__(self, "hostname", ace_hostname)
 
         if self.http_proxy_settings and self.ip_address:
             raise ValueError(
@@ -107,6 +136,24 @@ class ServerNetworkLocation:
             # Automatically lookup the IP address
             ip_address = _do_dns_lookup(self.hostname, self.port)
             object.__setattr__(self, "ip_address", ip_address)
+
+
+def _get_authority(hostname: str, port: int) -> str:
+    """Return the host:port string for the hostname, as found in a URL or in an HTTP CONNECT request."""
+    return f"{_get_url_host(hostname)}:{port}"
+
+
+def _get_url_host(hostname: str) -> str:
+    """Return the hostname as found in a URL or in an HTTP Host header."""
+    try:
+        is_ipv6 = isinstance(ipaddress.ip_address(hostname), ipaddress.IPv6Address)
+    except ValueError:
+        is_ipv6 = False  # A domain name
+    if not is_ipv6:
+        return hostname
+
+    # An IPv6 address must be within square brackets, and the % before a zone ID must be percent-encoded; see RFC 6874
+    return f"[{hostname.replace('%', '%25')}]"
 
 
 def _do_dns_lookup(hostname: str, port: int) -> str:
@@ -160,7 +207,8 @@ class ServerNetworkConfiguration:
     """Additional network settings to provide fine-grained control on how to connect to a specific server.
 
     Attributes:
-        tls_server_name_indication: The hostname to set within the Server Name Indication TLS extension.
+        tls_server_name_indication: The hostname to set within the Server Name Indication TLS extension. A non-ASCII
+            hostname will be converted to its IDNA format.
         tls_opportunistic_encryption: The protocol wrapped in TLS that the server expects. It allows SSLyze to figure out
             how to establish a (Start)TLS connection to the server and what kind of "hello" message
             (SMTP, XMPP, etc.) to send to the server after the handshake was completed. If not supplied, standard
@@ -220,6 +268,17 @@ class ServerNetworkConfiguration:
             raise InvalidServerNetworkConfigurationError(
                 "Cannot specify both tls_opportunistic_encryption and http_user_agent"
             )
+
+        # Store the SNI in ACE format in the case the domain name is unicode. This is done after setting xmpp_to_hostname
+        # because XMPP uses the unicode domain name
+        try:
+            ace_server_name_indication = self.tls_server_name_indication.encode("idna").decode("utf-8")
+        except UnicodeError as e:
+            # For example if one of the labels is empty or too long
+            raise InvalidServerNetworkConfigurationError(
+                f"Invalid server name indication {self.tls_server_name_indication!r}: {e}"
+            ) from e
+        object.__setattr__(self, "tls_server_name_indication", ace_server_name_indication)
 
     @classmethod
     def default_for_server_location(cls, server_location: ServerNetworkLocation) -> "ServerNetworkConfiguration":

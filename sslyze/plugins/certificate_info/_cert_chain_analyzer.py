@@ -4,7 +4,6 @@ from typing import cast
 import cryptography
 import nassl.ocsp_response
 from cryptography.hazmat.backends import default_backend
-from cryptography.hazmat.primitives import hashes
 from cryptography.hazmat.primitives.serialization import Encoding
 from cryptography.x509 import (
     Certificate,
@@ -50,8 +49,9 @@ class CertificateDeploymentAnalysisResult:
             order. `None`` if any of the certificates in the chain could not be parsed.
         received_chain_contains_anchor_certificate: ``True`` if the server included the anchor/root
             certificate in the chain it sends back to clients. ``None`` if the verified chain could not be built.
-        verified_chain_has_sha1_signature: ``True`` if any of the leaf or intermediate certificates are
-            signed using the SHA-1 algorithm. ``None`` if the verified chain could not be built.
+        verified_chain_has_sha1_signature: Deprecated and is always ``None``; it will be removed in v8.0.0. Chains
+            with a leaf or intermediate certificate signed using SHA-1 are now rejected during path validation; see
+            ``path_validation_results`` for the validation error.
         verified_chain_has_legacy_symantec_anchor: ``True`` if the certificate chain contains a distrusted Symantec
             anchor
             (https://blog.qualys.com/ssllabs/2017/09/26/google-and-mozilla-deprecating-existing-symantec-certificates).
@@ -74,7 +74,10 @@ class CertificateDeploymentAnalysisResult:
     received_chain_has_valid_order: bool | None
 
     path_validation_results: list[PathValidationResult]
+
+    # TODO(v8.0.0): Remove this field; it is deprecated and always False or None
     verified_chain_has_sha1_signature: bool | None
+
     verified_chain_has_legacy_symantec_anchor: bool | None
 
     ocsp_response: OCSPResponse | None
@@ -221,15 +224,10 @@ class CertificateDeploymentAnalyzer:
         if verified_certificate_chain:
             has_anchor_in_certificate_chain = verified_certificate_chain[-1] in received_certificate_chain
 
-        # Check if a SHA1-signed certificate is in the chain
-        # Root certificates can still be signed with SHA1 so we only check leaf and intermediate certificates
+        # Deprecated: the cryptography module rejects SHA1-signed leaf and intermediate certificates when validating the
+        # chain, so a verified chain never contains any
+        # TODO(v8.0.0): Remove this
         has_sha1_in_certificate_chain = None
-        if verified_certificate_chain:
-            has_sha1_in_certificate_chain = False
-            for cert in verified_certificate_chain[:-1]:
-                if isinstance(cert.signature_hash_algorithm, hashes.SHA1):
-                    has_sha1_in_certificate_chain = True
-                    break
 
         # Check if this is a distrusted Symantec-issued chain
         verified_chain_has_legacy_symantec_anchor = None

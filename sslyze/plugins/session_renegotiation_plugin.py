@@ -62,7 +62,9 @@ class _ScanJobResultEnum(Enum):
     SUPPORTS_SECURE_RENEG = 2
 
 
-class _SessionRenegotiationCliConnector(ScanCommandCliConnector[SessionRenegotiationScanResult, None]):
+class _SessionRenegotiationCliConnector(
+    ScanCommandCliConnector[SessionRenegotiationScanResult, SessionRenegotiationExtraArgument]
+):
     _cli_option = "reneg"
     _cli_description = "Test a server for insecure TLS renegotiation and client-initiated renegotiation."
 

@@ -97,6 +97,11 @@ class TrustStore:
             error_message = e.args[0]
             verified_chain = None
 
+        except ValueError as e:
+            # Cryptography could not parse one of the certificates https://github.com/nabla-c0d3/sslyze/issues/495
+            error_message = f"Could not parse the certificate chain: {e}"
+            verified_chain = None
+
         path_result = PathValidationResult(
             trust_store=self, verified_certificate_chain=verified_chain, validation_error=error_message
         )

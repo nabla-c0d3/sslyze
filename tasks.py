@@ -3,6 +3,7 @@ from pathlib import Path
 from sys import platform
 
 from invoke.context import Context
+from invoke.exceptions import Exit
 from invoke.tasks import task
 
 from sslyze.__version__ import __version__
@@ -36,6 +37,16 @@ def release(ctx: Context) -> None:
         print("Cancelled")
         return
 
+    # Ensure the table of cipher suites matches the version of nassl
+    from scripts.generate_testable_cipher_suites import is_table_up_to_date
+
+    if not is_table_up_to_date():
+        raise Exit("The table of cipher suites is outdated: run `invoke gen-cipher-suites` and commit the result")
+
+    # Ensure the JSON schema matches the current JSON output models
+    if JSON_SCHEMA_PATH.read_text() != _generate_json_schema_file_content():
+        raise Exit("The JSON schema is outdated: run `invoke gen-json-schema` and commit the result")
+
     # Ensure the API samples work
     ctx.run("python api_sample.py")
 
@@ -58,10 +69,23 @@ def build_exe(ctx: Context) -> None:
     ctx.run("python setup.py build_exe")
 
 
-@task
-def gen_json_schema(ctx: Context) -> None:
+JSON_SCHEMA_PATH = root_path / "json_output_schema.json"
+
+
+def _generate_json_schema_file_content() -> str:
     from sslyze.json.json_output import SslyzeOutputAsJson
 
     json_schema = SslyzeOutputAsJson.model_json_schema()
-    json_schema_file = Path(__file__).parent / "json_output_schema.json"
-    json_schema_file.write_text(json.dumps(json_schema, indent=2))
+    return json.dumps(json_schema, indent=2)
+
+
+@task
+def gen_json_schema(ctx: Context) -> None:
+    JSON_SCHEMA_PATH.write_text(_generate_json_schema_file_content())
+
+
+@task
+def gen_cipher_suites(ctx: Context) -> None:
+    from scripts.generate_testable_cipher_suites import TABLE_PATH, generate_table_file_content
+
+    TABLE_PATH.write_text(generate_table_file_content())

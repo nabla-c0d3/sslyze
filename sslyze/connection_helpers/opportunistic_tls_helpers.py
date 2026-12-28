@@ -1,9 +1,13 @@
 import socket
 import struct
 from abc import ABC, abstractmethod
+from contextlib import suppress
 from enum import Enum
 from smtplib import SMTP, SMTPException
 from typing import ClassVar, Optional
+
+from nassl.base_ssl_client import BaseSslClient, ClientCertificateRequested
+from nassl.errors import OpenSSLError
 
 
 class ProtocolWithOpportunisticTlsEnum(str, Enum):
@@ -52,14 +56,44 @@ class OpportunisticTlsError(Exception):
     pass
 
 
+# How long to wait for the server's response when ending the session, in seconds
+_CLOSE_PROTOCOL_SESSION_TIMEOUT = 1.0
+
+
 class _OpportunisticTlsHelper(ABC):
+    # How to tell the server that the session is over; None if there is nothing to send
+    CLOSE_PROTOCOL_SESSION_CMD: ClassVar[bytes | None] = None
+
     @abstractmethod
     def prepare_socket_for_tls_handshake(self, sock: socket.socket) -> None:
         """Send the right protocol-specific requests to prepare the server for the TLS handshake."""
 
+    def close_protocol_session_after_tls_handshake(self, ssl_client: BaseSslClient) -> None:
+        """Send the right protocol-specific messages within the TLS channel to let the server know that the
+        connection is about to be closed.
+
+        Only called if the TLS handshake was completed. Must never raise an exception because of the server's behavior.
+        """
+        if self.CLOSE_PROTOCOL_SESSION_CMD is None:
+            return
+
+        sock = ssl_client.get_underlying_socket()
+        assert sock, "Should never happen"
+
+        # Best effort to cleanly close the connection;
+        #  the server may have closed the connection, or a plugin may have left it in an unusable state
+        with suppress(OSError, OpenSSLError, ClientCertificateRequested):
+            sock.settimeout(_CLOSE_PROTOCOL_SESSION_TIMEOUT)
+            ssl_client.write(self.CLOSE_PROTOCOL_SESSION_CMD)
+            # Wait for the server's reply: closing the socket with unread data (including TLS 1.3 session tickets) sends
+            # a TCP reset, which can make the server discard the command
+            ssl_client.read(1024)
+
 
 class _SmtpHelper(_OpportunisticTlsHelper):
     """Perform an SMTP StartTLS negotiation."""
+
+    CLOSE_PROTOCOL_SESSION_CMD = b"QUIT\r\n"
 
     def __init__(self, smtp_ehlo_hostname: str):
         self._smtp_ehlo_hostname = smtp_ehlo_hostname
@@ -69,14 +103,24 @@ class _SmtpHelper(_OpportunisticTlsHelper):
         # server behavior - this code uses Python's smtplib to handle the protocol.
         smtp = SMTP(local_hostname=self._smtp_ehlo_hostname)
         smtp.sock = sock
+        try:
+            self._negotiate_starttls(smtp)
+        except OpportunisticTlsError:
+            # Best effort to send an SMTP QUIT to cleanly close the connection
+            with suppress(SMTPException, OSError):
+                sock.settimeout(_CLOSE_PROTOCOL_SESSION_TIMEOUT)
+                smtp.quit()
+            raise
 
+    @staticmethod
+    def _negotiate_starttls(smtp: SMTP) -> None:
         try:
             code, server_reply_as_bytes = smtp.getreply()
         except SMTPException as exc:
             raise OpportunisticTlsError(f"Unexpected error while performing the SMTP EHLO handshake: {exc!s}")
 
         if code != 220:
-            server_reply_as_str = server_reply_as_bytes.decode()
+            server_reply_as_str = server_reply_as_bytes.decode(errors="replace")
             raise OpportunisticTlsError(
                 f"Server did not send a '220 service ready' SMTP message: {server_reply_as_str}"
             )
@@ -87,7 +131,7 @@ class _SmtpHelper(_OpportunisticTlsHelper):
             raise OpportunisticTlsError(f"Unexpected error while performing the SMTP EHLO handshake: {exc!s}")
 
         if code != 250:
-            server_reply_as_str = server_reply_as_bytes.decode()
+            server_reply_as_str = server_reply_as_bytes.decode(errors="replace")
             raise OpportunisticTlsError(f"SMTP EHLO was rejected: {server_reply_as_str}")
 
         if not smtp.has_extn("starttls"):
@@ -99,7 +143,7 @@ class _SmtpHelper(_OpportunisticTlsHelper):
             raise OpportunisticTlsError(f"Unexpected error while performing the SMTP EHLO handshake: {exc!s}")
 
         if code != 220:
-            server_reply_as_str = server_reply_as_bytes.decode()
+            server_reply_as_str = server_reply_as_bytes.decode(errors="replace")
             raise OpportunisticTlsError(f"SMTP STARTTLS rejected: {server_reply_as_str}")
 
 
@@ -200,6 +244,12 @@ class _GenericOpportunisticTlsHelper(_OpportunisticTlsHelper, ABC):
         # Send Start TLS
         sock.send(self.START_TLS_CMD)
         if self.START_TLS_OK not in sock.recv(2048):
+            if self.CLOSE_PROTOCOL_SESSION_CMD is not None:
+                # Best effort to cleanly close the connection
+                with suppress(OSError):
+                    sock.settimeout(_CLOSE_PROTOCOL_SESSION_TIMEOUT)
+                    sock.send(self.CLOSE_PROTOCOL_SESSION_CMD)
+                    sock.recv(2048)
             raise OpportunisticTlsError(self.ERR_NO_STARTTLS)
 
 
@@ -209,6 +259,8 @@ class _ImapHelper(_GenericOpportunisticTlsHelper):
     START_TLS_CMD = b". STARTTLS\r\n"
     START_TLS_OK = b". OK"
 
+    CLOSE_PROTOCOL_SESSION_CMD = b". LOGOUT\r\n"
+
 
 class _Pop3Helper(_GenericOpportunisticTlsHelper):
     ERR_NO_STARTTLS = "POP START TLS was rejected"
@@ -216,12 +268,16 @@ class _Pop3Helper(_GenericOpportunisticTlsHelper):
     START_TLS_CMD = b"STLS\r\n"
     START_TLS_OK = b"+OK"
 
+    CLOSE_PROTOCOL_SESSION_CMD = b"QUIT\r\n"
+
 
 class _FtpHelper(_GenericOpportunisticTlsHelper):
     ERR_NO_STARTTLS = "FTP AUTH TLS was rejected"
 
     START_TLS_CMD = b"AUTH TLS\r\n"
     START_TLS_OK = b"234"
+
+    CLOSE_PROTOCOL_SESSION_CMD = b"QUIT\r\n"
 
 
 class _PostgresHelper(_GenericOpportunisticTlsHelper):

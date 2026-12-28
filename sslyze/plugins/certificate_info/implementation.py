@@ -65,7 +65,19 @@ class CertificateInfoScanResult(ScanCommandResult):
 _ListofPemCertificatesAndOptionalOcspResponse = tuple[list[str], OCSP_RESPONSE | None]
 
 
-class CertificateInfoImplementation(ScanCommandImplementation[CertificateInfoScanResult, None]):
+def _get_subject_for_validation(tls_server_name_indication: str) -> IPAddress | DNSName:
+    """Return the subject (ie. hostname or IP) to validate the server's certificate against."""
+    try:
+        # The SNI is an IP address if only an IP address was supplied to sslyze
+        return IPAddress(ip_address(tls_server_name_indication))
+    except ValueError:
+        pass  # A domain name
+
+    # A fully-qualified domain name may end with a dot, but names in certificates never do
+    return DNSName(tls_server_name_indication.removesuffix("."))
+
+
+class CertificateInfoImplementation(ScanCommandImplementation[CertificateInfoScanResult, CertificateInfoExtraArgument]):
     """Retrieve and analyze a server's certificate(s) to verify its validity."""
 
     cli_connector_cls = _CertificateInfoCliConnector
@@ -171,18 +183,9 @@ class CertificateInfoImplementation(ScanCommandImplementation[CertificateInfoSca
             all_trust_stores.append(TrustStore(custom_ca_file, "Supplied CA file", "N/A"))
 
         # Figure out the server's subject (ie. hostname or IP) to use for certificate validation
-        subject_to_use_for_validation: IPAddress | DNSName
-        if server_info.network_configuration.tls_server_name_indication == server_info.server_location.ip_address:
-            # We don't know the server's hostname as only an IP address was supplied to sslyze
-            if not server_info.server_location.ip_address:
-                raise ValueError("Should never happen as it means the tls_server_name_indication would be None")
-
-            subject_to_use_for_validation = IPAddress(ip_address(server_info.server_location.ip_address))
-        else:
-            subject_to_use_for_validation = DNSName(
-                # Handle non-ASCII hostnames (such as "测试.example") by converting them to IDNA format
-                server_info.network_configuration.tls_server_name_indication.encode("idna").decode()
-            )
+        subject_to_use_for_validation = _get_subject_for_validation(
+            server_info.network_configuration.tls_server_name_indication
+        )
 
         # Check the SNI-disabled certificate deployment
         sni_disabled_analysis_result: CertificateDeploymentAnalysisResult | None

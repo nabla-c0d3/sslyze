@@ -30,7 +30,8 @@ class ScanCommandWrongUsageError(Exception):
 
 @dataclass(frozen=True)
 class ScanJob:
-    """One scan job should encapsulate some kind of server testing that uses at most one network connection.
+    """One scan job should encapsulate some kind of server testing that uses at most one network connection at a
+    time.
 
     This allows sslyze to accurately limit how many concurrent connections it opens to a single server.
     """
@@ -68,8 +69,8 @@ class ScanCommandImplementation(Generic[_ScanCommandResultTypeVar, _ScanCommandE
     ) -> list[ScanJob]:
         """Transform a scan command to run into smaller scan jobs to be run concurrently.
 
-        To ensure reliability of the scans, each job should use at most one network connection to the server that is
-        being scanned.
+        To ensure reliability of the scans, each job should use at most one network connection at a time to the
+        server that is being scanned.
         """
 
     @classmethod

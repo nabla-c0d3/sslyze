@@ -1,4 +1,5 @@
 from sslyze import __version__
+from sslyze.server_setting import _get_authority, _get_url_host
 
 
 class HttpRequestGenerator:
@@ -12,7 +13,10 @@ class HttpRequestGenerator:
     )
 
     @classmethod
-    def get_request(cls, host: str, path: str = "/", user_agent: str | None = None) -> bytes:
+    def get_request(cls, host: str, port: int, path: str = "/", user_agent: str | None = None) -> bytes:
         if not user_agent:
             user_agent = cls.DEFAULT_USER_AGENT
-        return cls.HTTP_GET_FORMAT.format(host=host, path=path, user_agent=user_agent).encode("utf-8")
+
+        # The port must be in the Host header unless it is the default port for HTTPS; see RFC 9110
+        host_header = _get_url_host(host) if port == 443 else _get_authority(host, port)
+        return cls.HTTP_GET_FORMAT.format(host=host_header, path=path, user_agent=user_agent).encode("utf-8")

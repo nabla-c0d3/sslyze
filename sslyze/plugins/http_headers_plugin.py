@@ -23,6 +23,7 @@ from sslyze.plugins.plugin_base import (
     ScanJobResult,
 )
 from sslyze.server_connectivity import ServerConnectivityInfo
+from sslyze.server_setting import _get_authority
 
 _logger = logging.getLogger(__name__)
 
@@ -199,6 +200,7 @@ def _retrieve_and_analyze_http_response(server_info: ServerConnectivityInfo) -> 
             ssl_connection.ssl_client.write(
                 HttpRequestGenerator.get_request(
                     host=server_info.network_configuration.tls_server_name_indication,
+                    port=server_info.server_location.port,
                     path=next_location_path,
                     user_agent=server_info.network_configuration.http_user_agent,
                 )
@@ -227,6 +229,7 @@ def _retrieve_and_analyze_http_response(server_info: ServerConnectivityInfo) -> 
     # Prepare the results
     initial_http_request = HttpRequestGenerator.get_request(
         host=server_info.network_configuration.tls_server_name_indication,
+        port=server_info.server_location.port,
         path="/",
         user_agent=server_info.network_configuration.http_user_agent,
     ).decode("ascii")
@@ -259,12 +262,13 @@ def _detect_http_redirection(
         return None
     location = quote(location, encoding="iso-8859-1", safe=string.punctuation)
     try:
-        next_url = urlsplit(urljoin(f"https://{server_host_name}:{server_port}{current_path}", location))
+        current_url = f"https://{_get_authority(server_host_name, server_port)}{current_path}"
+        next_url = urlsplit(urljoin(current_url, location))
         next_port = next_url.port or 443
     except ValueError:
         _logger.warning(f"Received an HTTP redirection to an invalid URL: {location!r}")
         return None
-    if next_url.scheme != "https" or next_url.hostname != server_host_name.lower() or next_port != server_port:
+    if next_url.scheme != "https" or next_url.hostname != urlsplit(current_url).hostname or next_port != server_port:
         return None
     path = next_url.path or "/"
     return f"{path}?{next_url.query}" if next_url.query else path

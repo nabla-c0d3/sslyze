@@ -73,12 +73,8 @@ def _get_subject_for_validation(tls_server_name_indication: str) -> IPAddress | 
     except ValueError:
         pass  # A domain name
 
-    # Handle non-ASCII hostnames (such as "测试.example") by converting them to IDNA format
-    ace_hostname = tls_server_name_indication.encode("idna").decode()
-
-    # A fully-qualified domain name may end with a dot, but names in certificates never do. This has to be done after the
-    # IDNA conversion, which also converts non-ASCII dots
-    return DNSName(ace_hostname.removesuffix("."))
+    # A fully-qualified domain name may end with a dot, but names in certificates never do
+    return DNSName(tls_server_name_indication.removesuffix("."))
 
 
 class CertificateInfoImplementation(ScanCommandImplementation[CertificateInfoScanResult, CertificateInfoExtraArgument]):

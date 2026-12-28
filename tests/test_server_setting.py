@@ -2,7 +2,13 @@ from base64 import b64decode
 
 import pytest
 
-from sslyze import InvalidServerHostnameError, ServerNetworkLocation
+from sslyze import (
+    InvalidServerHostnameError,
+    ProtocolWithOpportunisticTlsEnum,
+    ServerNetworkConfiguration,
+    ServerNetworkLocation,
+)
+from sslyze.errors import InvalidServerNetworkConfigurationError
 from sslyze.server_setting import HttpProxySettings, _get_authority
 
 
@@ -20,6 +26,24 @@ class TestServerNetworkLocation:
         # When creating a server location for it, it fails with a dedicated error
         with pytest.raises(InvalidServerHostnameError):
             ServerNetworkLocation(hostname=invalid_hostname, ip_address="127.0.0.1")
+
+
+class TestServerNetworkConfiguration:
+    def test_invalid_server_name_indication(self):
+        with pytest.raises(InvalidServerNetworkConfigurationError):
+            ServerNetworkConfiguration(tls_server_name_indication="www..com")
+
+    def test_xmpp_to_hostname_defaults_to_unicode_hostname(self):
+        # Given a non-ASCII hostname
+        # When creating a configuration for XMPP without specifying the XMPP hostname
+        network_config = ServerNetworkConfiguration(
+            tls_server_name_indication="测试.example",
+            tls_opportunistic_encryption=ProtocolWithOpportunisticTlsEnum.XMPP,
+        )
+
+        # Then only the SNI gets converted, as XMPP uses the unicode hostname
+        assert network_config.tls_server_name_indication == "xn--0zwm56d.example"
+        assert network_config.xmpp_to_hostname == "测试.example"
 
 
 @pytest.mark.parametrize(

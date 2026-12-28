@@ -90,6 +90,7 @@ def _test_early_data_support(server_info: ServerConnectivityInfo) -> bool:
         ssl_connection.ssl_client.write(
             HttpRequestGenerator.get_request(
                 host=server_info.server_location.hostname,
+                port=server_info.server_location.port,
                 user_agent=server_info.network_configuration.http_user_agent,
             )
         )

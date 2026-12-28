@@ -140,15 +140,20 @@ class ServerNetworkLocation:
 
 def _get_authority(hostname: str, port: int) -> str:
     """Return the host:port string for the hostname, as found in a URL or in an HTTP CONNECT request."""
+    return f"{_get_url_host(hostname)}:{port}"
+
+
+def _get_url_host(hostname: str) -> str:
+    """Return the hostname as found in a URL or in an HTTP Host header."""
     try:
         is_ipv6 = isinstance(ipaddress.ip_address(hostname), ipaddress.IPv6Address)
     except ValueError:
         is_ipv6 = False  # A domain name
     if not is_ipv6:
-        return f"{hostname}:{port}"
+        return hostname
 
     # An IPv6 address must be within square brackets, and the % before a zone ID must be percent-encoded; see RFC 6874
-    return f"[{hostname.replace('%', '%25')}]:{port}"
+    return f"[{hostname.replace('%', '%25')}]"
 
 
 def _do_dns_lookup(hostname: str, port: int) -> str:
@@ -202,7 +207,8 @@ class ServerNetworkConfiguration:
     """Additional network settings to provide fine-grained control on how to connect to a specific server.
 
     Attributes:
-        tls_server_name_indication: The hostname to set within the Server Name Indication TLS extension.
+        tls_server_name_indication: The hostname to set within the Server Name Indication TLS extension. A non-ASCII
+            hostname will be converted to its IDNA format.
         tls_opportunistic_encryption: The protocol wrapped in TLS that the server expects. It allows SSLyze to figure out
             how to establish a (Start)TLS connection to the server and what kind of "hello" message
             (SMTP, XMPP, etc.) to send to the server after the handshake was completed. If not supplied, standard
@@ -262,6 +268,17 @@ class ServerNetworkConfiguration:
             raise InvalidServerNetworkConfigurationError(
                 "Cannot specify both tls_opportunistic_encryption and http_user_agent"
             )
+
+        # Store the SNI in ACE format in the case the domain name is unicode. This is done after setting xmpp_to_hostname
+        # because XMPP uses the unicode domain name
+        try:
+            ace_server_name_indication = self.tls_server_name_indication.encode("idna").decode("utf-8")
+        except UnicodeError as e:
+            # For example if one of the labels is empty or too long
+            raise InvalidServerNetworkConfigurationError(
+                f"Invalid server name indication {self.tls_server_name_indication!r}: {e}"
+            ) from e
+        object.__setattr__(self, "tls_server_name_indication", ace_server_name_indication)
 
     @classmethod
     def default_for_server_location(cls, server_location: ServerNetworkLocation) -> "ServerNetworkConfiguration":

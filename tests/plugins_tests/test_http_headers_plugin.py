@@ -66,6 +66,22 @@ class TestHttpHeadersPlugin:
         result_as_json = HttpHeadersScanResultAsJson.model_validate(result).model_dump_json()
         assert result_as_json
 
+    def test_non_ascii_server_name_indication(self) -> None:
+        # Given a server to scan
+        with PythonTlsServer() as server:
+            server_location = ServerNetworkLocation(
+                hostname=server.hostname, port=server.port, ip_address=server.ip_address
+            )
+            # And SSLyze is configured to send an SNI containing non-ASCII characters
+            network_config = ServerNetworkConfiguration(tls_server_name_indication="测试.example")
+            server_info = check_connectivity_to_server_and_return_info(server_location, network_config)
+
+            # When scanning for HTTP headers, it succeeds
+            result: HttpHeadersScanResult = HttpHeadersImplementation.scan_server(server_info)
+
+        # And the right Host header was sent, including the port as it is not the default port
+        assert f"\r\nHost: xn--0zwm56d.example:{server.port}\r\n" in result.http_request_sent
+
     @can_only_run_on_linux_64
     def test_http_error(self) -> None:
         # Given a server to scan
@@ -185,6 +201,18 @@ class TestHttpRedirection:
 
         # The new location is returned
         assert next_location_path == expected_path
+
+    def test_redirection_same_server_ipv6(self) -> None:
+        # Given an HTTP response from an IPv6 server with a redirection to the same server
+        http_response = _MockHttpResponse(status=302, _headers={"Location": "/newpath"})
+
+        # When it gets parsed
+        next_location_path = _detect_http_redirection(
+            http_response=http_response, server_host_name="2001:db8::1", server_port=443
+        )
+
+        # The new location is returned
+        assert next_location_path == "/newpath"
 
     @pytest.mark.parametrize(
         "location",

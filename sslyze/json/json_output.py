@@ -99,13 +99,12 @@ class AllScanCommandsAttemptsAsJson(BaseModelWithOrmModeAndForbid):
         return all_scan_commands_attempts_json
 
 
-# Identical fields in the JSON output
-class _HttpProxySettingsAsJson(BaseModelWithOrmModeAndForbid):
+class _HttpProxySettingsAsJson(BaseModelWithOrmMode):
+    # Compared to the HttpProxySettings class, this model does not have the basic_auth_password field
     hostname: str
     port: int
 
     basic_auth_user: str | None = None
-    basic_auth_password: str | None = None
 
 
 class _ClientAuthenticationCredentialsAsJson(BaseModelWithOrmMode):

@@ -3,7 +3,7 @@ from base64 import b64decode
 import pytest
 
 from sslyze import InvalidServerHostnameError, ServerNetworkLocation
-from sslyze.server_setting import HttpProxySettings
+from sslyze.server_setting import HttpProxySettings, _get_authority
 
 
 class TestServerNetworkLocation:
@@ -20,6 +20,18 @@ class TestServerNetworkLocation:
         # When creating a server location for it, it fails with a dedicated error
         with pytest.raises(InvalidServerHostnameError):
             ServerNetworkLocation(hostname=invalid_hostname, ip_address="127.0.0.1")
+
+
+@pytest.mark.parametrize(
+    "hostname, expected_authority",
+    [
+        pytest.param("192.0.2.1", "192.0.2.1:443", id="ipv4 address"),
+        pytest.param("2001:db8::1", "[2001:db8::1]:443", id="ipv6 address"),
+        pytest.param("fe80::1%eth0", "[fe80::1%25eth0]:443", id="ipv6 address with zone id"),
+    ],
+)
+def test_get_authority(hostname, expected_authority):
+    assert _get_authority(hostname, 443) == expected_authority
 
 
 class TestHttpProxySettings:

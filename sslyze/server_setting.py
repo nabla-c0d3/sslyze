@@ -1,3 +1,4 @@
+import ipaddress
 import socket
 from base64 import b64encode
 from dataclasses import dataclass
@@ -102,7 +103,7 @@ class ServerNetworkLocation:
     @property
     def display_string(self) -> str:
         """How to display this location to a user."""
-        return f"{self.hostname}:{self.port}"
+        return _get_authority(self.hostname, self.port)
 
     @property
     def connection_type(self) -> ConnectionTypeEnum:
@@ -135,6 +136,19 @@ class ServerNetworkLocation:
             # Automatically lookup the IP address
             ip_address = _do_dns_lookup(self.hostname, self.port)
             object.__setattr__(self, "ip_address", ip_address)
+
+
+def _get_authority(hostname: str, port: int) -> str:
+    """Return the host:port string for the hostname, as found in a URL or in an HTTP CONNECT request."""
+    try:
+        is_ipv6 = isinstance(ipaddress.ip_address(hostname), ipaddress.IPv6Address)
+    except ValueError:
+        is_ipv6 = False  # A domain name
+    if not is_ipv6:
+        return f"{hostname}:{port}"
+
+    # An IPv6 address must be within square brackets, and the % before a zone ID must be percent-encoded; see RFC 6874
+    return f"[{hostname.replace('%', '%25')}]:{port}"
 
 
 def _do_dns_lookup(hostname: str, port: int) -> str:

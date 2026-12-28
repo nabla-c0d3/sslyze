@@ -32,7 +32,11 @@ class HttpResponseParser:
         response = read_method(4096)
         while b"HTTP/" not in response or b"\r\n\r\n" not in response:
             # Parse until the end of the headers
-            response += read_method(4096)
+            data = read_method(4096)
+            if not data:
+                # socket.recv() returns b"" forever once the peer has closed the connection
+                raise ConnectionError("The connection was closed before the end of the HTTP response headers")
+            response += data
 
         fake_sock = _FakeSocket(response)
         response = HTTPResponse(fake_sock)  # type: ignore

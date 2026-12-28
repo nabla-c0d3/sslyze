@@ -4,7 +4,7 @@ from enum import Enum
 
 from cryptography.x509 import Certificate
 
-from sslyze.plugins.certificate_info._certificate_utils import get_public_key_sha256
+from sslyze.plugins.certificate_info._certificate_utils import get_public_key, get_public_key_sha256
 
 
 class SymantecDistrustTimelineEnum(Enum):
@@ -107,6 +107,11 @@ class SymantecDistructTester:
 
         # Is there a Symantec root certificate in the chain?
         for certificate in verified_certificate_chain:
+            if get_public_key(certificate) is None:
+                # The path validation does not check the leaf's public key so it may not be supported by cryptography
+                # Such a certificate cannot be one of the Symantec CA certificates
+                continue
+
             key_hash = binascii.hexlify(get_public_key_sha256(certificate)).decode("ascii")
             if key_hash in _CA_KEYS_BLACKLIST:
                 has_blacklisted_cert = True

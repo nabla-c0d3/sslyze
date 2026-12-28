@@ -3,7 +3,7 @@ from base64 import b64encode
 from dataclasses import dataclass
 from enum import Enum
 from pathlib import Path
-from urllib.parse import quote, urlparse
+from urllib.parse import unquote, urlparse
 
 from nassl.base_ssl_client import OpenSslFileTypeEnum
 from nassl.openssl_1_1_1.ssl_client import SslClient_OpenSSL_1_1_1
@@ -21,8 +21,23 @@ class HttpProxySettings:
     hostname: str
     port: int
 
+    # The actual credentials to send to the proxy (not percent-encoded)
     basic_auth_user: str | None = None
     basic_auth_password: str | None = None
+
+    def __post_init__(self) -> None:
+        if self.basic_auth_user is None and self.basic_auth_password is None:
+            return  # No Basic Auth
+
+        # Basic Auth requires both a username and a password, which may be empty
+        if not self.basic_auth_user:
+            raise ValueError("No username configured for Basic Auth")
+        if self.basic_auth_password is None:
+            raise ValueError("No password configured for Basic Auth")
+
+        # The proxy splits the credentials on the first colon; see RFC 7617
+        if ":" in self.basic_auth_user:
+            raise ValueError("The username for Basic Auth cannot contain a colon")
 
     @classmethod
     def from_url(cls, proxy_url: str) -> "HttpProxySettings":
@@ -38,16 +53,19 @@ class HttpProxySettings:
             raise ValueError("Invalid URL scheme")
 
         port = parsed_url.port if parsed_url.port else default_port
-        return cls(parsed_url.hostname, port, parsed_url.username, parsed_url.password)
+
+        # Special characters in the credentials have to be percent-encoded in the URL, but not in the credentials that are
+        # sent to the proxy
+        username = unquote(parsed_url.username) if parsed_url.username is not None else None
+        password = unquote(parsed_url.password) if parsed_url.password is not None else None
+        return cls(parsed_url.hostname, port, username, password)
 
     @property
     def proxy_authorization_header(self) -> str | None:
-        if not self.basic_auth_user:
+        if self.basic_auth_user is None or self.basic_auth_password is None:
             return None
-        if not self.basic_auth_password:
-            raise ValueError("No password configured for Basic Auth")
 
-        basic_auth_token = b64encode(f"{quote(self.basic_auth_user)}:{quote(self.basic_auth_password)}".encode())
+        basic_auth_token = b64encode(f"{self.basic_auth_user}:{self.basic_auth_password}".encode())
         return basic_auth_token.decode("utf-8")
 
 

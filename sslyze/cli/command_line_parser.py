@@ -467,8 +467,9 @@ class CommandLineParser:
             "--https_tunnel",
             metavar="PROXY_SETTINGS",
             help="Tunnel all traffic to the target server(s) through an HTTP CONNECT proxy. "
-            "HTTP_TUNNEL should be the proxy's URL: 'http://USER:PW@HOST:PORT/'. For proxies "
-            "requiring authentication, only Basic Authentication is supported.",
+            "PROXY_SETTINGS should be the proxy's URL: 'http://USER:PW@HOST:PORT/'. For proxies "
+            "requiring authentication, only Basic Authentication is supported; special characters in USER and PW "
+            "should be percent-encoded (for example, '@' as '%%40').",
             dest="https_tunnel",
             default=None,
         )

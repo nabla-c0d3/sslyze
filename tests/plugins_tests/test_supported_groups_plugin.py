@@ -1,3 +1,4 @@
+import pytest
 from nassl.ephemeral_key_info import OpenSslGroupNameEnum
 
 from sslyze import ServerNetworkLocation
@@ -16,6 +17,7 @@ from sslyze.server_connectivity import (
 from tests.connectivity_utils import check_connectivity_to_server_and_return_info
 from tests.factories import ServerConnectivityInfoFactory
 from tests.markers import can_only_run_on_linux_64
+from tests.misbehaving_tls_server import ServerRejectingAllGroups, TlsLibraryEnum
 from tests.openssl_server import ClientAuthConfigEnum, LegacyOpenSslServer, ModernOpenSslServer, S_Server_OpenSSL_4_0_0
 
 
@@ -112,6 +114,34 @@ class TestSupportedGroupsPluginWithNoUsableTlsVersion:
         # And the result can be converted to JSON
         result_as_json = SupportedGroupsScanResultAsJson.model_validate(result).model_dump_json()
         assert result_as_json
+
+
+class TestSupportedGroupsPluginWithMisbehavingServer:
+    @pytest.mark.parametrize("tls_library_to_mimic", TlsLibraryEnum)
+    def test_groups_are_rejected(self, tls_library_to_mimic: TlsLibraryEnum) -> None:
+        # Given a TLS 1.3 server that does not send a handshake_failure alert when it supports none of the client's groups
+        with ServerRejectingAllGroups(tls_library_to_mimic) as server:
+            server_location = ServerNetworkLocation(
+                hostname=server.hostname, ip_address=server.ip_address, port=server.port
+            )
+            server_info = ServerConnectivityInfoFactory.create(
+                server_location=server_location,
+                tls_probing_result=ServerTlsProbingResult(
+                    highest_tls_version_supported=TlsVersionEnum.TLS_1_3,
+                    cipher_suite_supported="TLS_AES_128_GCM_SHA256",
+                    client_auth_requirement=ClientAuthRequirementEnum.DISABLED,
+                    supports_ecdh_key_exchange=True,
+                ),
+            )
+
+            # When scanning for supported groups, it succeeds
+            result: SupportedGroupsScanResult = SupportedGroupsImplementation.scan_server(server_info)
+
+        # And the groups were detected as rejected
+        assert result.supported_elliptic_curve_groups == []
+        assert result.rejected_elliptic_curve_groups
+        assert result.supported_post_quantum_groups == []
+        assert result.rejected_post_quantum_groups
 
 
 @can_only_run_on_linux_64

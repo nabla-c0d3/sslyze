@@ -385,8 +385,6 @@ class _InconclusiveHandshake(Exception):
 _UNSUPPORTED_CURVE_OPENSSL_ERRORS = [
     # https://github.com/nabla-c0d3/sslyze/issues/466
     "ossl_statem_client_read_transition:unexpected message",
-    # https://github.com/nabla-c0d3/sslyze/issues/490
-    "sslv3 alert unexpected message",
     # https://github.com/nabla-c0d3/sslyze/issues/490 and https://github.com/nabla-c0d3/sslyze/issues/579
     "wrong curve",
 ]

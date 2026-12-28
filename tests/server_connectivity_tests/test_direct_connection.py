@@ -12,9 +12,15 @@ from sslyze.errors import (
     ServerTlsConfigurationNotSupported,
 )
 from sslyze.json.json_output import _ServerTlsProbingResultAsJson
-from sslyze.server_connectivity import ClientAuthRequirementEnum, TlsVersionEnum, check_connectivity_to_server
+from sslyze.server_connectivity import (
+    ClientAuthRequirementEnum,
+    TlsVersionEnum,
+    _detect_ecdh_support,
+    check_connectivity_to_server,
+)
 from sslyze.server_setting import ServerNetworkConfiguration, ServerNetworkLocation
 from tests.markers import can_only_run_on_linux_64
+from tests.misbehaving_tls_server import ServerRejectingAllGroups, TlsLibraryEnum
 from tests.openssl_server import LegacyOpenSslServer, S_Server_OpenSSL_4_0_0
 from tests.python_tls_server import PythonTlsServer
 
@@ -253,3 +259,21 @@ class TestServerConnectivityTester:
         # And the result can be converted to JSON
         tls_probing_result_as_json = _ServerTlsProbingResultAsJson.model_validate(tls_probing_result)
         assert tls_probing_result_as_json.model_dump_json()
+
+    @pytest.mark.parametrize("tls_library_to_mimic", TlsLibraryEnum)
+    def test_ecdh_support_is_not_detected(self, tls_library_to_mimic: TlsLibraryEnum) -> None:
+        # Given a TLS 1.3 server that does not send a handshake_failure alert when it supports none of the client's groups
+        with ServerRejectingAllGroups(tls_library_to_mimic) as server:
+            server_location = ServerNetworkLocation(
+                hostname=server.hostname, ip_address=server.ip_address, port=server.port
+            )
+
+            # When checking for ECDH support during connectivity testing, it succeeds
+            is_ecdh_supported = _detect_ecdh_support(
+                server_location=server_location,
+                network_config=ServerNetworkConfiguration.default_for_server_location(server_location),
+                tls_version=TlsVersionEnum.TLS_1_3,
+            )
+
+        # And ECDH was detected as not supported
+        assert not is_ecdh_supported

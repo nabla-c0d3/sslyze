@@ -179,7 +179,7 @@ class TestInvalidCertificates:
         ca_path.write_bytes(ca_certificate.public_bytes(serialization.Encoding.PEM))
         trust_store = TrustStore(ca_path, "Test CA", "N/A")
 
-        # When analyzing the certificate, the path validation and the checks done on the verified chain (such as 
+        # When analyzing the certificate, the path validation and the checks done on the verified chain (such as
         #  looking for Symantec CAs) succeed
         scan_result = _analyze_certificate_chain([leaf_certificate], [trust_store])
         cert_deployment = scan_result.certificate_deployments[0]

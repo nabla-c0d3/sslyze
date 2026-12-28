@@ -47,6 +47,12 @@ def release(ctx: Context) -> None:
     if JSON_SCHEMA_PATH.read_text() != _generate_json_schema_file_content():
         raise Exit("The JSON schema is outdated: run `invoke gen-json-schema` and commit the result")
 
+    # Ensure the latest trust stores have been committed
+    ctx.run("python -m sslyze --update_trust_stores")
+    result = ctx.run("git diff --quiet HEAD -- sslyze/plugins/certificate_info/trust_stores/pem_files", warn=True)
+    if not result or result.failed:
+        raise Exit("The trust stores were outdated and have been updated: commit the result")
+
     # Ensure the API samples work
     ctx.run("python api_sample.py")
 

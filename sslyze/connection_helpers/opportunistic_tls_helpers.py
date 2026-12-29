@@ -193,18 +193,46 @@ class _LdapHelper(_OpportunisticTlsHelper):
     """Performs an LDAP StartTLS negotiation."""
 
     START_TLS_CMD = b"0\x1d\x02\x01\x01w\x18\x80\x161.3.6.1.4.1.1466.20037"
-    START_TLS_OK = b"\x30\x0c\x02\x01\x01\x78\x07\x0a\x01\x00\x04\x00\x04"
-    START_TLS_OK2 = b"Start TLS request accepted"
-    START_TLS_OK_APACHEDS = (
-        b"\x30\x26\x02\x01\x01\x78\x21\x0a\x01\x00\x04\x00\x04\x00\x8a\x16\x31\x2e\x33\x2e\x36"
-        b"\x2e\x31\x2e\x34\x2e\x31\x2e\x31\x34\x36\x36\x2e\x32\x30\x30\x33\x37\x8b\x00"
-    )
 
     def prepare_socket_for_tls_handshake(self, sock: socket.socket) -> None:
         sock.send(self.START_TLS_CMD)
         data = sock.recv(2048)
-        if self.START_TLS_OK not in data and self.START_TLS_OK_APACHEDS not in data and self.START_TLS_OK2 not in data:
+        if not self._is_start_tls_accepted(data):
             raise OpportunisticTlsError(f"LDAP AUTH TLS was rejected; returned: {data!r}")
+
+    @classmethod
+    def _is_start_tls_accepted(cls, data: bytes) -> bool:
+        """Check the result code of the server's ExtendedResponse; see RFC 4511, sections 4.1.9 and 4.12.
+
+        The response has to be parsed because servers encode it differently: the diagnostic message and the response name
+        are up to the server, and the lengths can be in the long form.
+        """
+        try:
+            ldap_message, _ = cls._read_ber_element(data, expected_tag=0x30)
+            _message_id, protocol_op = cls._read_ber_element(ldap_message, expected_tag=0x02)
+            extended_response, _ = cls._read_ber_element(protocol_op, expected_tag=0x78)
+            result_code, _ = cls._read_ber_element(extended_response, expected_tag=0x0A)
+        except ValueError:
+            return False
+        return result_code == b"\x00"  # success
+
+    @staticmethod
+    def _read_ber_element(data: bytes, expected_tag: int) -> tuple[bytes, bytes]:
+        """Return the content of the BER element at the start of the data, and the data after this element."""
+        if len(data) < 2 or data[0] != expected_tag:
+            raise ValueError("Unexpected BER element")
+
+        length = data[1]
+        content_start = 2
+        if length & 0x80:
+            # Long form: the lower bits contain the number of bytes used to encode the length
+            content_start += length & 0x7F
+            length = int.from_bytes(data[2:content_start], "big")
+
+        content_end = content_start + length
+        if len(data) < content_end:
+            raise ValueError("Truncated BER element")
+        return data[content_start:content_end], data[content_end:]
 
 
 class _RdpHelper(_OpportunisticTlsHelper):

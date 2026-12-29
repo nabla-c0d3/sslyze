@@ -213,7 +213,8 @@ class _RdpHelper(_OpportunisticTlsHelper):
     ERR_NO_STARTTLS = "RDP AUTH TLS was rejected"
 
     START_TLS_CMD = b"\x03\x00\x00\x13\x0e\xe0\x00\x00\x00\x00\x00\x01\x00\x08\x00\x03\x00\x00\x00"
-    START_TLS_OK = b"Start TLS request accepted."
+    TYPE_RDP_NEG_RSP = 0x02
+    PROTOCOL_RDP = 0x00  # Standard RDP Security
 
     def prepare_socket_for_tls_handshake(self, sock: socket.socket) -> None:
         sock.send(self.START_TLS_CMD)
@@ -225,6 +226,20 @@ class _RdpHelper(_OpportunisticTlsHelper):
 
         if not data or len(data) != packet_len:
             raise OpportunisticTlsError(self.ERR_NO_STARTTLS)
+
+        # The X.224 Connection Confirm header (7 bytes) is followed by the server's answer to the negotiation request; it
+        # is missing if the server only supports Standard RDP Security, which does not use TLS
+        # https://learn.microsoft.com/en-us/openspecs/windows_protocols/ms-rdpbcgr/13757f8f-66db-4273-9d2c-385c33b1e483
+        negotiation_data = data[7:]
+        if len(negotiation_data) < 8:
+            raise OpportunisticTlsError(f"{self.ERR_NO_STARTTLS}: the server does not support security negotiation")
+
+        # Both RDP_NEG_RSP and RDP_NEG_FAILURE have the same layout
+        response_type, _flags, _length, value = struct.unpack("<BBHI", negotiation_data[:8])
+        if response_type != self.TYPE_RDP_NEG_RSP:
+            raise OpportunisticTlsError(f"{self.ERR_NO_STARTTLS}: the server returned failure code {value}")
+        if value == self.PROTOCOL_RDP:
+            raise OpportunisticTlsError(f"{self.ERR_NO_STARTTLS}: the server selected Standard RDP Security")
 
 
 class _GenericOpportunisticTlsHelper(_OpportunisticTlsHelper, ABC):

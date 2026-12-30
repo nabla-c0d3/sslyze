@@ -104,6 +104,37 @@ class TestRdpStartTls:
             b"\x03\x00\x00\x13\x0e\xd0\x00\x00\x12\x34\x00\x02\x01\x08\x00" + selected_protocol.to_bytes(4, "little")
         )
 
+    @pytest.mark.parametrize("split_at", [2, 4, 11, 18])
+    def test_accepted_when_reply_arrives_in_two_parts(self, split_at: int) -> None:
+        # Given an RDP server whose reply is received in more than one part
+        server_reply = b"\x03\x00\x00\x13\x0e\xd0\x00\x00\x12\x34\x00\x02\x01\x08\x00\x01\x00\x00\x00"
+        parts = [server_reply[:split_at], server_reply[split_at:]]
+
+        class _SocketThatReturnsOnePartAtATime:
+            def send(self, data: bytes) -> int:
+                return len(data)
+
+            def recv(self, size: int) -> bytes:
+                part = parts.pop(0) if parts else b""
+                if len(part) > size:
+                    parts.insert(0, part[size:])
+                return part[:size]
+
+        # When negotiating TLS, the whole reply is read and the negotiation succeeds
+        _RdpHelper().prepare_socket_for_tls_handshake(_SocketThatReturnsOnePartAtATime())  # type: ignore
+        assert not parts
+
+    def test_rejected_when_connection_is_closed_early(self) -> None:
+        # Given an RDP server that closes the connection in the middle of its reply
+        client_sock, server_sock = socket.socketpair()
+        with client_sock, server_sock:
+            server_sock.sendall(b"\x03\x00\x00\x13\x0e\xd0\x00")
+            server_sock.shutdown(socket.SHUT_WR)
+
+            # When negotiating TLS, the right error is returned
+            with pytest.raises(OpportunisticTlsError, match="RDP AUTH TLS was rejected"):
+                _RdpHelper().prepare_socket_for_tls_handshake(client_sock)
+
     @pytest.mark.parametrize(
         "server_reply, expected_error",
         [

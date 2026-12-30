@@ -218,11 +218,11 @@ class _RdpHelper(_OpportunisticTlsHelper):
 
     def prepare_socket_for_tls_handshake(self, sock: socket.socket) -> None:
         sock.send(self.START_TLS_CMD)
-        data = sock.recv(4)
-        if not data or len(data) != 4 or data[:2] != b"\x03\x00":
+        data = self._receive_exactly(sock, 4)
+        if len(data) != 4 or data[:2] != b"\x03\x00":
             raise OpportunisticTlsError(self.ERR_NO_STARTTLS)
         packet_len = struct.unpack(">H", data[2:])[0] - 4
-        data = sock.recv(packet_len)
+        data = self._receive_exactly(sock, packet_len)
 
         if not data or len(data) != packet_len:
             raise OpportunisticTlsError(self.ERR_NO_STARTTLS)
@@ -240,6 +240,17 @@ class _RdpHelper(_OpportunisticTlsHelper):
             raise OpportunisticTlsError(f"{self.ERR_NO_STARTTLS}: the server returned failure code {value}")
         if value == self.PROTOCOL_RDP:
             raise OpportunisticTlsError(f"{self.ERR_NO_STARTTLS}: the server selected Standard RDP Security")
+
+    @staticmethod
+    def _receive_exactly(sock: socket.socket, size: int) -> bytes:
+        """Read size bytes, or less if the server closes the connection; recv() can return only part of the reply."""
+        data = b""
+        while len(data) < size:
+            received = sock.recv(size - len(data))
+            if not received:
+                break
+            data += received
+        return data
 
 
 class _GenericOpportunisticTlsHelper(_OpportunisticTlsHelper, ABC):

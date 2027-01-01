@@ -1,6 +1,9 @@
+import re
 import socket
 import struct
+import time
 from abc import ABC, abstractmethod
+from collections.abc import Callable
 from contextlib import suppress
 from enum import Enum
 from smtplib import SMTP, SMTPException
@@ -58,6 +61,38 @@ class OpportunisticTlsError(Exception):
 
 # How long to wait for the server's response when ending the session, in seconds
 _CLOSE_PROTOCOL_SESSION_TIMEOUT = 1.0
+
+# Stop waiting for the end of a server's reply past this size, in bytes
+_MAX_REPLY_SIZE = 65536
+
+
+def _receive_until(sock: socket.socket, is_reply_complete: Callable[[bytes], bool]) -> bytes:
+    """Read a reply that the server may send in several parts.
+
+    What was received so far is returned if the server closes the connection, does not finish the reply within the
+    socket's timeout, or sends a reply that is too long.
+    """
+    network_timeout = sock.gettimeout()
+    assert network_timeout, "Should never happen"
+    # The timeout is for the whole reply, so that a server that slowly sends an endless reply cannot block the scan
+    deadline = time.monotonic() + network_timeout
+    reply = b""
+    try:
+        while not is_reply_complete(reply) and len(reply) < _MAX_REPLY_SIZE:
+            remaining_time = deadline - time.monotonic()
+            if remaining_time <= 0:
+                break
+            sock.settimeout(remaining_time)
+            data = sock.recv(4096)
+            if not data:
+                break
+            reply += data
+    except TimeoutError:
+        if not reply:
+            raise
+    finally:
+        sock.settimeout(network_timeout)
+    return reply
 
 
 class _OpportunisticTlsHelper(ABC):
@@ -156,6 +191,12 @@ class _XmppHelper(_OpportunisticTlsHelper):
     )
     XMPP_STARTTLS = b"<starttls xmlns='urn:ietf:params:xml:ns:xmpp-tls'/>"
 
+    # The server replies with its own stream header, followed by either its features or an error
+    _STREAM_ERROR = b"<stream:error"
+    _END_OF_STREAM_REPLY_REGEX = re.compile(
+        rb"</([\w.-]+:)?features\s*>|<([\w.-]+:)?features[^<>]*/>|</stream:error\s*>|</stream:stream\s*>"
+    )
+
     def __init__(self, xmpp_to: str) -> None:
         self._xmpp_to = xmpp_to
 
@@ -163,13 +204,10 @@ class _XmppHelper(_OpportunisticTlsHelper):
         # Open an XMPP stream
         sock.send(self.XMPP_OPEN_STREAM.format(xmpp_to=self._xmpp_to).encode("utf-8"))
 
-        # Get the server's features and check for an error
-        server_resp = sock.recv(4096)
-        if b"<stream:error>" in server_resp:
+        # Get all the server features before initiating startTLS, and check for an error
+        server_resp = _receive_until(sock, lambda reply: bool(self._END_OF_STREAM_REPLY_REGEX.search(reply)))
+        if self._STREAM_ERROR in server_resp:
             raise OpportunisticTlsError("Error opening XMPP stream, try --xmpp_to")
-        elif b"</stream:features>" not in server_resp:
-            # Get all the server features before initiating startTLS
-            sock.recv(4096)
 
         # Send a STARTTLS message
         sock.send(self.XMPP_STARTTLS)
@@ -236,14 +274,17 @@ class _GenericOpportunisticTlsHelper(_OpportunisticTlsHelper, ABC):
 
     SHOULD_WAIT_FOR_SERVER_BANNER = True
 
+    def _receive_reply(self, sock: socket.socket) -> bytes:
+        return sock.recv(2048)
+
     def prepare_socket_for_tls_handshake(self, sock: socket.socket) -> None:
         # Grab the banner
         if self.SHOULD_WAIT_FOR_SERVER_BANNER:
-            sock.recv(2048)
+            self._receive_reply(sock)
 
         # Send Start TLS
         sock.send(self.START_TLS_CMD)
-        if self.START_TLS_OK not in sock.recv(2048):
+        if self.START_TLS_OK not in self._receive_reply(sock):
             if self.CLOSE_PROTOCOL_SESSION_CMD is not None:
                 # Best effort to cleanly close the connection
                 with suppress(OSError):
@@ -278,6 +319,17 @@ class _FtpHelper(_GenericOpportunisticTlsHelper):
     START_TLS_OK = b"234"
 
     CLOSE_PROTOCOL_SESSION_CMD = b"QUIT\r\n"
+
+    def _receive_reply(self, sock: socket.socket) -> bytes:
+        return _receive_until(sock, self._is_reply_complete)
+
+    @staticmethod
+    def _is_reply_complete(reply: bytes) -> bool:
+        if re.match(rb"\d{3}-", reply):
+            # Multi-line reply, such as a welcome message: it starts with "220-" and its last line starts with "220 "
+            # https://www.rfc-editor.org/rfc/rfc959#section-4.2
+            return bool(re.search(rb"^" + reply[:3] + rb"([ \r].*)?\n", reply, flags=re.MULTILINE))
+        return b"\n" in reply
 
 
 class _PostgresHelper(_GenericOpportunisticTlsHelper):

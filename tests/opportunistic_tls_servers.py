@@ -1,5 +1,8 @@
+import socket
 import socketserver
 import ssl
+import time
+from collections.abc import Mapping
 from threading import Thread
 from typing import ClassVar
 
@@ -11,6 +14,7 @@ class OpportunisticTlsServer(socketserver.ThreadingTCPServer):
     """A minimal server that supports upgrading to TLS and records the commands it receives.
 
     The reply to any command (or the initial "GREETING") can be overridden; an empty reply means the command is ignored.
+    A reply supplied as a list is sent in several parts.
     """
 
     # To be defined in subclasses
@@ -25,7 +29,7 @@ class OpportunisticTlsServer(socketserver.ThreadingTCPServer):
     def __init__(
         self,
         *,
-        replies: dict[str, bytes] | None = None,
+        replies: Mapping[str, bytes | list[bytes]] | None = None,
         tls_version: ssl.TLSVersion | None = None,
         should_close_after_handshake: bool = False,
     ) -> None:
@@ -34,7 +38,7 @@ class OpportunisticTlsServer(socketserver.ThreadingTCPServer):
         self.ip_address, self.port = self.socket.getsockname()
 
         # Start with the default replies and then override the ones supplied by the test
-        self.replies = self.DEFAULT_REPLIES.copy()
+        self.replies: dict[str, bytes | list[bytes]] = {**self.DEFAULT_REPLIES}
         if replies:
             self.replies.update(replies)
 
@@ -60,13 +64,24 @@ class OpportunisticTlsServer(socketserver.ThreadingTCPServer):
 class _RequestHandler(socketserver.BaseRequestHandler):
     server: OpportunisticTlsServer
 
+    @staticmethod
+    def _send_reply(sock: socket.socket, reply: bytes | list[bytes]) -> None:
+        if isinstance(reply, bytes):
+            sock.sendall(reply)
+            return
+
+        for part in reply:
+            sock.sendall(part)
+            # Ensure SSLyze receives each part separately
+            time.sleep(0.1)
+
     def handle(self) -> None:
         sock = self.request
         # Longer than SSLyze's default network timeout, so that SSLyze always times out first
         sock.settimeout(10)
         received_commands = self.server.commands_received_in_plaintext
         try:
-            sock.sendall(self.server.replies["GREETING"])
+            self._send_reply(sock, self.server.replies["GREETING"])
 
             # SSLyze waits for the reply to each command, so one recv() returns one command
             while data := sock.recv(1024):
@@ -74,9 +89,11 @@ class _RequestHandler(socketserver.BaseRequestHandler):
                 command = data.decode("ascii", errors="replace").strip().upper().removeprefix(". ")
                 if command.startswith("EHLO "):
                     command = "EHLO"
+                elif command.startswith("<STREAM:STREAM "):
+                    command = "OPEN STREAM"
                 received_commands.append(command)
                 reply = self.server.replies.get(command, b"502 Command not implemented\r\n")
-                sock.sendall(reply)
+                self._send_reply(sock, reply)
 
                 if command == self.server.CLOSE_SESSION_COMMAND and reply:
                     return
@@ -134,4 +151,20 @@ class FtpServer(OpportunisticTlsServer):
         "GREETING": b"220 FTP ready\r\n",
         "AUTH TLS": b"234 Proceed with negotiation\r\n",
         "QUIT": b"221 Goodbye\r\n",
+    }
+
+
+class XmppServer(OpportunisticTlsServer):
+    PROTOCOL = ProtocolWithOpportunisticTlsEnum.XMPP
+    START_TLS_COMMAND = "<STARTTLS XMLNS='URN:IETF:PARAMS:XML:NS:XMPP-TLS'/>"
+    CLOSE_SESSION_COMMAND = "</STREAM:STREAM>"
+    DEFAULT_REPLIES: ClassVar[dict[str, bytes]] = {
+        # The client speaks first
+        "GREETING": b"",
+        "OPEN STREAM": (
+            b"<?xml version='1.0'?><stream:stream xmlns='jabber:client' xmlns:stream='http://etherx.jabber.org/streams'"
+            b" id='1' from='localhost' version='1.0'>"
+            b"<stream:features><starttls xmlns='urn:ietf:params:xml:ns:xmpp-tls'/></stream:features>"
+        ),
+        START_TLS_COMMAND: b"<proceed xmlns='urn:ietf:params:xml:ns:xmpp-tls'/>",
     }

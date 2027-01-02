@@ -1,3 +1,5 @@
+import time
+
 import pytest
 
 from sslyze.connection_helpers.opportunistic_tls_helpers import ProtocolWithOpportunisticTlsEnum
@@ -5,7 +7,7 @@ from sslyze.errors import ServerRejectedOpportunisticTlsNegotiation
 from sslyze.json.json_output import _ServerTlsProbingResultAsJson
 from sslyze.server_connectivity import check_connectivity_to_server
 from sslyze.server_setting import ServerNetworkConfiguration, ServerNetworkLocation
-from tests.opportunistic_tls_servers import SmtpServer
+from tests.opportunistic_tls_servers import FtpServer, OpportunisticTlsServer, SmtpServer, XmppServer
 
 
 class TestOpportunisticTls:
@@ -81,3 +83,113 @@ class TestOpportunisticTls:
                     server_location=server_location,
                     network_configuration=network_configuration,
                 )
+
+    @pytest.mark.parametrize(
+        "server_cls, replies",
+        [
+            # One line at a time
+            (FtpServer, {"GREETING": [b"220-Welcome\r\n", b"220-234 users connected\r\n", b"220 Ready\r\n"]}),
+            # Lines in the middle of the reply do not need to start with the reply code
+            (FtpServer, {"GREETING": [b"220-Welcome\r\n Authorized use only\r\n", b"421 \r\n220 Ready\r\n"]}),
+            # In the middle of a line
+            (FtpServer, {"GREETING": [b"22", b"0-Welcome\r\n220", b" Ready\r", b"\n"]}),
+            # Too long to be received all at once
+            (FtpServer, {"GREETING": b"220-Authorized use only\r\n" * 400 + b"220 Ready\r\n"}),
+            # Stream header, then the features
+            (
+                XmppServer,
+                {
+                    "OPEN STREAM": [
+                        b"<?xml version='1.0'?>",
+                        b"<stream:stream xmlns='jabber:client' xmlns:stream='http://etherx.jabber.org/streams' id='1'>",
+                        b"<stream:features><starttls xmlns='urn:ietf:params:xml:ns:xmpp-tls'/>",
+                        b"<mechanisms xmlns='urn:ietf:params:xml:ns:xmpp-sasl'/></stream:features>",
+                    ],
+                },
+            ),
+        ],
+    )
+    def test_server_sends_reply_in_several_parts(
+        self, server_cls: type[OpportunisticTlsServer], replies: dict[str, bytes | list[bytes]]
+    ):
+        # Given a server that supports opportunistic TLS but whose reply cannot be received all at once
+        with server_cls(replies=replies) as server:
+            network_configuration = ServerNetworkConfiguration(
+                tls_server_name_indication=server.hostname, tls_opportunistic_encryption=server.PROTOCOL
+            )
+
+            # When testing connectivity, it succeeds
+            tls_probing_result = check_connectivity_to_server(
+                server_location=ServerNetworkLocation(
+                    hostname=server.hostname, ip_address=server.ip_address, port=server.port
+                ),
+                network_configuration=network_configuration,
+            )
+            assert tls_probing_result
+
+        # And SSLyze waited for the end of the reply before sending the next command
+        assert server.START_TLS_COMMAND in server.commands_received_in_plaintext
+
+    def test_ftp_but_server_banner_has_no_last_line(self):
+        # Given an FTP server that never sends the last line of its multi-line banner
+        with FtpServer(replies={"GREETING": b"220-Welcome\r\n220-Authorized use only\r\n"}) as server:
+            network_configuration = ServerNetworkConfiguration(
+                tls_server_name_indication=server.hostname,
+                tls_opportunistic_encryption=server.PROTOCOL,
+                network_timeout=1,
+            )
+
+            # When testing connectivity, SSLyze stops waiting for the last line and it succeeds
+            tls_probing_result = check_connectivity_to_server(
+                server_location=ServerNetworkLocation(
+                    hostname=server.hostname, ip_address=server.ip_address, port=server.port
+                ),
+                network_configuration=network_configuration,
+            )
+            assert tls_probing_result
+
+    def test_ftp_but_server_banner_never_ends(self):
+        # Given an FTP server that keeps sending its multi-line banner, each part before the network timeout
+        with FtpServer(replies={"GREETING": [b"220-Welcome\r\n"] * 100}) as server:
+            network_configuration = ServerNetworkConfiguration(
+                tls_server_name_indication=server.hostname,
+                tls_opportunistic_encryption=server.PROTOCOL,
+                network_timeout=1,
+            )
+
+            # When testing connectivity, SSLyze gives up instead of reading the banner for as long as it is sent
+            start_time = time.monotonic()
+            with pytest.raises(ServerRejectedOpportunisticTlsNegotiation):
+                check_connectivity_to_server(
+                    server_location=ServerNetworkLocation(
+                        hostname=server.hostname, ip_address=server.ip_address, port=server.port
+                    ),
+                    network_configuration=network_configuration,
+                )
+            assert time.monotonic() - start_time < 5
+
+    def test_xmpp_but_server_sends_stream_error_after_header(self):
+        # Given an XMPP server that rejects the hostname, and sends the error separately from the stream header
+        replies = {
+            "OPEN STREAM": [
+                b"<stream:stream xmlns='jabber:client' xmlns:stream='http://etherx.jabber.org/streams' id='1'>",
+                b"<stream:error><host-unknown xmlns='urn:ietf:params:xml:ns:xmpp-streams'/></stream:error>",
+                b"</stream:stream>",
+            ]
+        }
+        with XmppServer(replies=replies) as server:
+            network_configuration = ServerNetworkConfiguration(
+                tls_server_name_indication=server.hostname, tls_opportunistic_encryption=server.PROTOCOL
+            )
+
+            # When testing connectivity, it fails with the right error
+            with pytest.raises(ServerRejectedOpportunisticTlsNegotiation, match="try --xmpp_to"):
+                check_connectivity_to_server(
+                    server_location=ServerNetworkLocation(
+                        hostname=server.hostname, ip_address=server.ip_address, port=server.port
+                    ),
+                    network_configuration=network_configuration,
+                )
+
+        # And SSLyze did not try to initiate StartTLS
+        assert server.START_TLS_COMMAND not in server.commands_received_in_plaintext

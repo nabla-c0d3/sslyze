@@ -15,6 +15,12 @@ class NotAValidHttpResponseError(Exception):
     pass
 
 
+# Upper bound on the HTTP response header block we are willing to buffer. No legitimate server sends
+# anywhere near this much, but a malicious or broken one can stream headers forever; the cap stops us
+# from growing the buffer without limit while waiting for the end of the headers.
+_MAX_HTTP_RESPONSE_HEADERS_SIZE = 1024 * 1024
+
+
 class HttpResponseParser:
     """Utility to parse HTTP responses - http://pythonwise.blogspot.com/2010/02/parse-http-response.html."""
 
@@ -31,7 +37,13 @@ class HttpResponseParser:
         """Trick to standardize the API between sockets and SSLConnection objects."""
         response = read_method(4096)
         while b"HTTP/" not in response or b"\r\n\r\n" not in response:
-            # Parse until the end of the headers
+            # Parse until the end of the headers. Refuse to keep buffering once the header block has
+            # grown past the cap without the terminating blank line: a server that never sends the end
+            # of the headers would otherwise make us read its stream without limit. The check stays
+            # here (before reading more) so that once the terminator does arrive, any response body
+            # bytes that rode along in the same read are never counted against the header limit.
+            if len(response) > _MAX_HTTP_RESPONSE_HEADERS_SIZE:
+                raise NotAValidHttpResponseError("The HTTP response headers exceeded the maximum allowed size")
             data = read_method(4096)
             if not data:
                 # socket.recv() returns b"" forever once the peer has closed the connection
